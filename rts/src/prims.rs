@@ -888,6 +888,16 @@ impl Vm<'_> {
                 Value::Int((self.heap.region_used(region) * crate::heap::SLOT_BYTES) as i64)
             }
 
+            // --- regions ----------------------------------------------------
+            //
+            // A region is a bargain with the allocator, and only the AOT
+            // runtime's allocator makes it. This VM has a collector instead, so
+            // the pair is transparent: nothing is allocated, nothing is copied,
+            // and the value that went in is the value that comes out. The same
+            // program is therefore correct here and there, one of them faster.
+            RegionBegin => Value::Unit,
+            RegionEnd => arg(self, 0),
+
             // --- resumptions --------------------------------------------------
             //
             // The flag is its own kind, not a `Ref`, so a resumption refused

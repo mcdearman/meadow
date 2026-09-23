@@ -4011,6 +4011,21 @@ fn prim_scheme(name: &str) -> Option<Scheme> {
             quant: vec![VarKind::Type],
             ty: Type::func(vec![Type::compact(Bound(0))], Type::int()),
         },
+        // Pure, and on every engine but the AOT runtime the identity: a region
+        // is a place to allocate, not a value, so nothing about one can be
+        // observed. `regionEnd` takes and answers the same type because the
+        // answer is the argument -- copied out of the region where that is what
+        // the runtime does, and untouched everywhere else.
+        "regionBegin" => Scheme {
+            preds: Vec::new(),
+            quant: Vec::new(),
+            ty: Type::func(vec![Type::unit()], Type::unit()),
+        },
+        "regionEnd" => Scheme {
+            preds: Vec::new(),
+            quant: vec![VarKind::Type],
+            ty: Type::func(vec![Bound(0)], Bound(0)),
+        },
         "threadSpawn" => Scheme {
             preds: Vec::new(),
             quant: vec![VarKind::Type, VarKind::Effect],

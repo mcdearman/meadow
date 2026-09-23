@@ -587,6 +587,19 @@ fn prim(p: Prim, a: &[Val], d: &[i64]) -> Word {
                 Err(why) => fail(why),
             }
         }
+        // A region to allocate into, rather than one to copy into: from here
+        // what this thread allocates is a bump inside it, and `RegionEnd`
+        // copies the answer out and takes the whole region away. See
+        // `crate::region`, and `Std.Compact`'s `withRegion`, which is the
+        // only thing that should ever use the two -- they come in pairs.
+        RegionBegin => {
+            crate::region::begin();
+            0
+        }
+        RegionEnd => {
+            let (v, vd) = arg(0).bits();
+            crate::region::end(v, vd)
+        }
         GetCompact => match arg(0).block(heap::COMPACT) {
             Some(c) => {
                 let x = heap::field(c, 0);

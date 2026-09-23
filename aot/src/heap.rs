@@ -137,6 +137,15 @@ pub fn keep_candidate(v: Word) {
     with(|h| h.candidate(v));
 }
 
+/// A region is closing: forget any candidate waiting in it, since the memory
+/// it is waiting in goes with the region. See [`crate::region::end`].
+pub fn forget_candidates(arena: &crate::region::Arena) {
+    with(|h| {
+        h.candidates.retain(|v| !arena.holds(*v));
+        h.oversized.retain(|v| !arena.holds(*v));
+    });
+}
+
 /// Word counts with a size class of their own; bigger blocks are allocated
 /// alone and freed at once when clean.
 const CLASSES: usize = 128;
@@ -366,6 +375,14 @@ pub fn erase(v: Word, d: i64) {
 /// the collector still has a pointer to it -- see [`Heap::free_dead`].
 #[inline]
 fn died(v: Word) {
+    // A block in an open region is not freed on its own: the whole region
+    // goes at once, and until then its memory is not anyone else's to reuse.
+    // A program that opens no region never asks.
+    // Safety: the running thread's context.
+    let ctx = unsafe { &mut *crate::ctx::get() };
+    if crate::region::possible() && ctx.arenas.iter().any(|a| a.holds(v)) {
+        return;
+    }
     if crate::cycles::possible() && buffered(v) {
         // Black and dead: what the collector must not mistake for a
         // candidate with a reference left, since the count it reads is the
@@ -373,12 +390,38 @@ fn died(v: Word) {
         set_word(v, 1, (word(v, 1) | DEAD) & !(3 << COLOUR_SHIFT));
         return;
     }
-    with(|h| h.pending.push((ptr(v), 0)));
+    ctx.heap.pending.push((ptr(v), 0));
 }
 
 /// A block of `words` words, count 0, the rest for the caller to write.
+///
+/// While a region is open on this thread, that is where the block comes from
+/// -- a bump of a pointer, nothing counted, nothing freed until the region
+/// closes. See [`crate::region`], and `Std.Compact`'s `withRegion`.
 pub fn acquire(words: usize) -> Word {
-    with(|h| {
+    // A program with no `regionBegin` in it can have no region open, and the
+    // emitted module says so: it pays nothing at all for this.
+    if !crate::region::possible() {
+        return acquire_outside(words);
+    }
+    // One fetch of the context answers both questions: whether a region is
+    // open, and the heap to take from if none is.
+    // Safety: the running thread's context.
+    let ctx = unsafe { &mut *crate::ctx::get() };
+    if ctx.arenas.is_empty() {
+        return take_from(&mut ctx.heap, words);
+    }
+    crate::region::bump(words)
+}
+
+/// A block from the heap itself, whatever regions are open: what
+/// [`crate::region::end`] copies an answer into.
+pub fn acquire_outside(words: usize) -> Word {
+    with(|h| take_from(h, words))
+}
+
+fn take_from(h: &mut Heap, words: usize) -> Word {
+    {
         // Work off what is pending: one step always, more while nothing clean
         // of this size is to be had.
         h.step();
@@ -402,7 +445,7 @@ pub fn acquire(words: usize) -> Word {
             b.insert(p as usize);
         }
         p
-    })
+    }
 }
 
 /// Is the leak check on? `MEADOW_AOT_LEAKS`.
@@ -456,6 +499,12 @@ impl Heap {
 
 /// The block at `v` is done with: its fields were moved out, or erased.
 pub fn clean(v: Word) {
+    // As in [`died`]: region memory is never handed back on its own.
+    // Safety: the running thread's context.
+    let ctx = unsafe { &mut *crate::ctx::get() };
+    if crate::region::possible() && ctx.arenas.iter().any(|a| a.holds(v)) {
+        return;
+    }
     if crate::cycles::possible() && buffered(v) {
         // Waiting in the candidate buffer: hold the memory back, and
         // remember that there is nothing left inside to erase.
@@ -463,7 +512,7 @@ pub fn clean(v: Word) {
         return;
     }
     let words = size(v);
-    with(|h| h.clean_block(ptr(v), words));
+    ctx.heap.clean_block(ptr(v), words);
 }
 
 impl Heap {

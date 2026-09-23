@@ -266,6 +266,16 @@ pub enum Prim {
     /// `compactSize : Compact a -> Int` -- bytes the region holds. Engine
     /// dependent: the VM counts its slots, the others estimate.
     CompactSize,
+    /// `regionBegin : () -> ()` -- from here, allocation goes into a region,
+    /// freed whole at the matching [`Prim::RegionEnd`]. Only the AOT runtime
+    /// acts on it; every other engine answers unit and allocates as before,
+    /// which is why the pair is transparent rather than an error.
+    RegionBegin,
+    /// `regionEnd : a -> a` -- end the region, answering its argument copied
+    /// out of it, and free what is left. Only the AOT runtime acts on it;
+    /// every other engine is the identity, since with no region to leave there
+    /// is nothing to copy.
+    RegionEnd,
     // --- green threads ---
     /// `threadSpawn : (() -> a ! { Thread, Console, … }) -> Task a ! { Thread | e }`
     /// -- start a green thread with a heap of its own, running a copy of the
@@ -501,6 +511,8 @@ impl Prim {
             Prim::Detach => 123,
             Prim::Reattach => 124,
             Prim::SetField => 125,
+            Prim::RegionBegin => 126,
+            Prim::RegionEnd => 127,
         }
     }
 
@@ -627,6 +639,8 @@ impl Prim {
             123 => Prim::Detach,
             124 => Prim::Reattach,
             125 => Prim::SetField,
+            126 => Prim::RegionBegin,
+            127 => Prim::RegionEnd,
             _ => return None,
         })
     }
@@ -820,6 +834,8 @@ impl Prim {
             "getCompact" => Prim::GetCompact,
             "compactAdd" => Prim::CompactAdd,
             "compactSize" => Prim::CompactSize,
+            "regionBegin" => Prim::RegionBegin,
+            "regionEnd" => Prim::RegionEnd,
             "threadSpawn" => Prim::ThreadSpawn,
             "threadAwait" => Prim::ThreadAwait,
             "threadYield" => Prim::ThreadYield,
@@ -875,6 +891,8 @@ impl Prim {
             | Prim::Compact
             | Prim::GetCompact
             | Prim::CompactSize
+            | Prim::RegionBegin
+            | Prim::RegionEnd
             | Prim::ThreadSpawn
             | Prim::ThreadAwait
             | Prim::ThreadYield

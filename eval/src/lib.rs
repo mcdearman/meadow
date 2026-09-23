@@ -1772,6 +1772,12 @@ fn run_prim(op: core::Prim, args: Vec<Value>) -> Result<Value, RuntimeError> {
         CompactSize => Ok(Value::Int(
             (as_compact(&args[0])?.1.borrow().slots * meadow_core::compact::SLOT_BYTES) as i64,
         )),
+        // Regions are the AOT runtime's own bargain with its allocator; this
+        // machine reference-counts and has no allocator to bargain with, so the
+        // pair is transparent -- begin answers unit, and end answers what it
+        // was given, with nothing to copy out of anywhere.
+        RegionBegin => Ok(Value::Unit),
+        RegionEnd => Ok(args[0].clone()),
         // Only the machine can carry these out -- see `Machine::prim`.
         ThreadSpawn | ThreadAwait | ThreadYield | ChannelNew | ChannelSend | ChannelReceive => {
             err("a thread operation reached a primitive with no machine to run it")

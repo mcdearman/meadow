@@ -33,6 +33,11 @@
 -- The same four operations are primitives, always in scope, as `compact`,
 -- `getCompact`, `compactAdd` and `compactSize`. On the CEK machine, which
 -- reference-counts, compacting checks the value and copies nothing.
+--
+-- `withRegion` is the other way round: instead of copying a finished value
+-- into a region, it runs a computation with a region under it, so that what
+-- the computation allocates never reaches a heap at all. It is the ahead-of-
+-- time runtime's trick, and nothing at all on the other engines.
 
 -- Copy `x` into a new compact region.
 @pub fun make x = compact x
@@ -46,6 +51,21 @@
 -- Bytes the region holds -- all of it, so every `Compact` sharing a region
 -- reports the same. The VM's figure; other engines estimate it.
 @pub fun size c = compactSize c
+
+-- Run `f`, with everything it allocates going into a region of its own.
+--
+-- Where `make` copies a finished value in, this puts the region around the
+-- work: from the call until `f` returns, allocation goes into the region
+-- rather than the heap. The answer is then copied out of it and the region is
+-- freed whole -- one free for all the scratch `f` made on the way, and no
+-- collection to decide which of it was garbage. That suits a phase that
+-- allocates heavily and keeps little: a parse, a compile step, a request.
+--
+-- Only the ahead-of-time runtime has a region allocator to ask. On the
+-- bytecode VM, the CEK machine and the sequent machine `withRegion f` is
+-- exactly `f ()` and costs nothing, because there the collector is the answer
+-- to the same problem.
+@pub fun withRegion f = let _ = regionBegin () in regionEnd (f ())
 
 -- --- tests -------------------------------------------------------------------
 
@@ -93,3 +113,20 @@ fun squares (n : Int) = V.foldl (\m i -> H.insert i (i * i) m) H.empty (V.range 
 
 @test fun anImmediateNeedsNoRoom () =
   assertEq (size (make (toInt 42))) 0 "nothing to copy"
+
+@test fun withRegionAnswersWhatTheFunctionDid () =
+  assertEq (withRegion (\() -> 1 + 1)) 2 "the answer, region or not"
+
+@test fun structureBuiltInARegionComesBackEqual () =
+  -- Built inside, copied out; built outside, never moved. Equal either way,
+  -- which is the whole of what a region is allowed to change.
+  let inside = withRegion (\() -> squares 200) in
+  let outside = squares 200 in
+  let a = assertTrue (inside == outside) "equal to the same map built outside" in
+  let b = assertEq (H.lookup 13 inside) (Just 169) "and usable as one" in
+  assertEq (H.size inside) 200 "all of it"
+
+@test fun aStringBuiltInARegionComesBackWhole () =
+  let s = withRegion (\() -> concatStrings #["re", "gi", "on"]) in
+  let a = assertEq s "region" "the same string" in
+  assertEq (stringByteLength s) 6 "and the same bytes"

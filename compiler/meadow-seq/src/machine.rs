@@ -1400,6 +1400,11 @@ fn prim<'p>(
         CompactSize => Ok(Value::Int(
             (as_compact(&args[0])?.1.borrow().slots * meadow_core::compact::SLOT_BYTES) as i64,
         )),
+        // Regions are the AOT runtime's own bargain with its allocator; this
+        // machine has no allocator to bargain with, so the pair is transparent
+        // -- begin answers unit, and end answers what it was given.
+        RegionBegin => Ok(Value::Unit),
+        RegionEnd => Ok(args[0].clone()),
         // This machine checks the lowering one construct at a time, and has no
         // scheduler. Green threads run on the bytecode VM and the CEK machine,
         // which are checked against each other.

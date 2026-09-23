@@ -44,6 +44,17 @@ pub enum Wake {
 
 pub struct Ctx {
     pub heap: Heap,
+    /// The regions open on this thread, innermost last: while there is one,
+    /// what the thread allocates goes into it rather than into the heap. See
+    /// `crate::region`, and `Std.Compact`'s `withRegion`.
+    ///
+    /// Next to the heap on purpose. Every allocation and every free asks
+    /// whether this is empty, so it wants to be in the line the heap is
+    /// already in rather than a cache miss of its own.
+    pub arenas: Vec<crate::region::Arena>,
+    /// The memory of the region that closed last, kept until the next one
+    /// opens: see `crate::region::end`, which says why it is not freed there.
+    pub cooling: Vec<(*mut Word, usize)>,
     /// The segments running, innermost last: see `crate::segments`.
     pub running: Vec<*const ()>,
     /// Suspended segments, by the number their stack objects hold, with the
@@ -63,6 +74,9 @@ pub struct Ctx {
     /// reserves memory and sets guard pages, which a program full of
     /// handlers would otherwise do at every `handle`.
     pub(crate) stacks: Vec<corosensei::stack::DefaultStack>,
+    /// The regions open on this thread, innermost last: while there is one,
+    /// what the thread allocates goes into it rather than into the heap. See
+    /// `crate::region`, and `Std.Compact`'s `withRegion`.
     /// Where a call puts the arguments that do not fit in registers.
     pub spill: [Word; 256],
     /// The thread's number: 0 is `main`.
@@ -87,6 +101,8 @@ impl Ctx {
             request: None,
             wake: Wake::Nothing,
             stacks: Vec::new(),
+            arenas: Vec::new(),
+            cooling: Vec::new(),
             spill: [0; 256],
             tid,
         })

@@ -266,7 +266,9 @@ pub const PRIMS: &[&str] = &[
     "compact",
     "getCompact",
     "compactAdd",
-    "compactSize", //
+    "compactSize",
+    "regionBegin",
+    "regionEnd", //
     // green threads, each with a heap of its own, and the channels between them
     "threadSpawn",
     "threadAwait",

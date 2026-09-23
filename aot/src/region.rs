@@ -77,6 +77,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// it is smaller than that.
 const CHUNK: usize = 1 << 12;
 
+/// The largest a region's chunk grows to, in words: see [`bump`], where each
+/// is twice the last.
+const BIGGEST: usize = 1 << 21;
+
 /// Memory belonging to no heap, holding blocks and nothing else.
 pub struct Region {
     inside: Mutex<Inside>,
@@ -457,4 +461,255 @@ pub unsafe fn bytes(c: Word) -> usize {
 pub unsafe fn forget(c: Word) {
     // Safety: the caller's.
     unsafe { release(handle(c)) };
+}
+
+// --- regions a program allocates into ---------------------------------------
+//
+// A compact copies a value that already exists. The other half of the idea is
+// to build in a region in the first place: `withRegion (\() -> ...)` opens one,
+// everything the body allocates is a bump of a pointer inside it, the answer is
+// copied out, and the whole region goes at once -- no block in it is ever
+// counted down to nothing, freed, or handed back to a size class.
+//
+// What that is worth is the difference between allocating and not: a structure
+// built and thrown away inside a region costs the writes that build it and
+// nothing more. What it costs is the copy of the answer, so it suits a body
+// that makes a great deal and answers a little.
+//
+// The two are separate types on purpose. A compact `Region` is shared, counted
+// atomically, and immutable once published; an `Arena` belongs to one thread,
+// is written until it closes, and is never shared -- `regionEnd` copies out of
+// it precisely so that nothing of it escapes.
+
+/// A region open for allocation: see [`begin`].
+pub struct Arena {
+    /// The memory, a run of words each, packed with blocks from the start.
+    chunks: Vec<(*mut Word, usize)>,
+    /// Words of the last chunk that are used.
+    used: usize,
+}
+
+impl Arena {
+    /// Is `v` a block in here?
+    pub(crate) fn holds(&self, v: Word) -> bool {
+        let last = self.chunks.len().saturating_sub(1);
+        self.chunks.iter().enumerate().any(|(i, &(p, n))| {
+            let words = if i == last { self.used } else { n };
+            let base = p as Word;
+            v >= base && v < base + (words as Word) * 8
+        })
+    }
+
+    /// Every block in it, in the order they were allocated. A chunk holds
+    /// blocks packed from its start, and each block says how long it is.
+    fn blocks(&self) -> Vec<Word> {
+        let mut out = Vec::new();
+        let last = self.chunks.len().saturating_sub(1);
+        for (i, &(p, n)) in self.chunks.iter().enumerate() {
+            let words = if i == last { self.used } else { n };
+            let mut at = 0;
+            while at < words {
+                // Safety: inside the chunk, at a block's first word.
+                let v = unsafe { p.add(at) } as Word;
+                let size = heap::first_field(v) + heap::len(v);
+                if size == 0 || at + size > words {
+                    break;
+                }
+                out.push(v);
+                at += size;
+            }
+        }
+        out
+    }
+}
+
+unsafe extern "C" {
+    /// Whether the program can open a region at all: the emitted module says
+    /// so, having looked for `regionBegin`. See `meadow_llvm::emit`.
+    static meadow_arenas: u8;
+}
+
+/// Whether this program ever opens a region. A program that does not pays
+/// nothing for them: every allocation and every free would otherwise have to
+/// ask whether one is open, and a constant the linker fills in answers that
+/// before the question reaches memory.
+#[inline(always)]
+pub fn possible() -> bool {
+    // Safety: a constant the emitted module defines.
+    unsafe { meadow_arenas != 0 }
+}
+
+/// Is a region open on this thread, so that what is allocated goes into one?
+#[inline]
+pub fn open() -> bool {
+    // Safety: the running thread's context.
+    !unsafe { &(*crate::ctx::get()).arenas }.is_empty()
+}
+
+/// Room for `words` words in the innermost open region. [`heap::acquire`]
+/// calls this, and only when [`open`] says there is one.
+pub fn bump(words: usize) -> Word {
+    // Safety: the running thread's context, which `open` said has a region.
+    let arenas = unsafe { &mut (*crate::ctx::get()).arenas };
+    let arena = arenas.last_mut().expect("a region is open");
+    let fits = arena
+        .chunks
+        .last()
+        .is_some_and(|(_, n)| n - arena.used >= words);
+    if !fits {
+        // Each chunk twice the last, because every free asks whether the
+        // block is in this region and that means looking at the chunks: a
+        // region of a given size must be a handful of them, not hundreds.
+        let n = arena
+            .chunks
+            .last()
+            .map_or(CHUNK, |(_, n)| (2 * n).min(BIGGEST))
+            .max(words);
+        let layout = std::alloc::Layout::array::<Word>(n).expect("a chunk fits memory");
+        // Safety: a non-zero size.
+        let p = unsafe { std::alloc::alloc(layout) } as *mut Word;
+        if p.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        arena.chunks.push((p, n));
+        arena.used = 0;
+    }
+    let (p, _) = *arena.chunks.last().expect("a chunk");
+    // Safety: `used` words are used and `words` more fit.
+    let at = unsafe { p.add(arena.used) };
+    arena.used += words;
+    at as Word
+}
+
+/// Is `v` a block in a region open on this thread? What the heap asks before
+/// it frees a block: one in a region is not freed on its own, because the
+/// whole region goes at once.
+pub fn in_open(v: Word) -> bool {
+    // Safety: the running thread's context.
+    let arenas = unsafe { &(*crate::ctx::get()).arenas };
+    arenas.iter().any(|a| a.holds(v))
+}
+
+/// `regionBegin ()`: open a region. What the thread allocates from here goes
+/// into it, until [`end`].
+pub fn begin() {
+    // Safety: the running thread's context.
+    let ctx = unsafe { &mut *crate::ctx::get() };
+    // The region that closed last is not needed now: see [`end`].
+    for (p, n) in ctx.cooling.drain(..) {
+        let layout = std::alloc::Layout::array::<Word>(n).expect("a chunk fits memory");
+        // Safety: allocated with this layout in `bump`.
+        unsafe { std::alloc::dealloc(p as *mut u8, layout) };
+    }
+    ctx.arenas.push(Arena {
+        chunks: Vec::new(),
+        used: 0,
+    });
+}
+
+/// The count a block gets when its region closes. A primitive borrows its
+/// arguments, so the code around `regionEnd` erases what it handed over once
+/// the call answers -- by which time the region is shut and the value has
+/// been copied out. That erase must find something it cannot hurt: a count
+/// far from zero, so nothing is freed, and no reference followed.
+const INERT: u32 = 1 << 20;
+
+/// `regionEnd v`: close the innermost region, answering `v` copied out of it
+/// -- into the heap, where it is an ordinary counted value and nothing says
+/// where it was built.
+pub fn end(v: Word, d: i64) -> Word {
+    if !open() {
+        crate::fail("regionEnd without a region: the two come in pairs");
+    }
+    let out = export(v, d);
+    // Safety: the running thread's context, which `open` said has a region.
+    let arenas = unsafe { &mut (*crate::ctx::get()).arenas };
+    let arena = arenas.pop().expect("a region is open");
+    // What the region held of the heap is let go of now. The copy took
+    // references of its own to all of it, so this gives up the region's.
+    let inside = arena.blocks();
+    for &b in &inside {
+        if crate::cycles::may_cycle(b) {
+            for i in 0..heap::len(b) {
+                let x = heap::field(b, i);
+                if heap::field_desc(b, i) == desc::REF && heap::is_block(x) && !arena.holds(x) {
+                    heap::erase(x, desc::REF);
+                }
+            }
+        }
+        // Inert, for the erase the caller still has to do: a count nothing
+        // can take to zero, and a colour the cycle collector reads as already
+        // buffered, so the block is never looked at again.
+        heap::set_word(b, 0, ((heap::len(b) as Word) << 32) | Word::from(INERT));
+        heap::set_colour(b, heap::PURPLE);
+    }
+    // A cell built in the region may be waiting for the collector, and the
+    // memory it waits in is not going to be a cell much longer.
+    heap::forget_candidates(&arena);
+    // The memory outlives the region by one region, which is what makes that
+    // last erase harmless: it is still ours to be written to, and says
+    // nothing that leads anywhere.
+    // Safety: the running thread's context.
+    unsafe { &mut (*crate::ctx::get()).cooling }.extend(arena.chunks);
+    out
+}
+
+/// `v`, with everything of it that is in the open region copied into the heap.
+/// What is outside the region is kept as it is and shared, since the copy
+/// refers to it now as well.
+fn export(v: Word, d: i64) -> Word {
+    if d != desc::REF || !heap::is_block(v) || !in_open(v) {
+        // Not in the region, so it outlives it already: the caller is
+        // answered what it gave, and owns it as it did.
+        return v;
+    }
+    let mut made: HashMap<Word, Word> = HashMap::new();
+    let mut order: Vec<Word> = Vec::new();
+    let mut todo = vec![v];
+    // Every block of the answer that is in the region, each once.
+    while let Some(b) = todo.pop() {
+        if made.contains_key(&b) {
+            continue;
+        }
+        let size = heap::first_field(b) + heap::len(b);
+        let to = heap::acquire_outside(size);
+        for i in 0..size {
+            heap::set_word(to, i, heap::word(b, i));
+        }
+        // A fresh block, whatever the one it was copied from had, and nothing
+        // the cycle collector was thinking about it.
+        heap::set_word(to, 0, (heap::len(b) as Word) << 32);
+        heap::set_word(to, 1, heap::word(b, 1) & !heap::MARKS);
+        made.insert(b, to);
+        order.push(b);
+        if !crate::cycles::may_cycle(b) {
+            continue;
+        }
+        for i in 0..heap::len(b) {
+            let x = heap::field(b, i);
+            if heap::field_desc(b, i) == desc::REF && heap::is_block(x) && in_open(x) {
+                todo.push(x);
+            }
+        }
+    }
+    // Point the copies at each other, and take a reference to everything they
+    // hold that was never in the region.
+    for b in order {
+        let new = made[&b];
+        if !crate::cycles::may_cycle(new) {
+            continue;
+        }
+        let first = heap::first_field(new);
+        for i in 0..heap::len(new) {
+            if heap::field_desc(new, i) != desc::REF {
+                continue;
+            }
+            let x = heap::field(new, i);
+            match made.get(&x) {
+                Some(&y) => heap::set_word(new, first + i, y),
+                None => heap::share(x, desc::REF),
+            }
+        }
+    }
+    made[&v]
 }

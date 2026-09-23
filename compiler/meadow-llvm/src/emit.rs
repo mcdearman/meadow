@@ -197,6 +197,11 @@ pub struct Module<'p> {
     /// cannot, no value it ever holds is inside one, so its counting helpers
     /// do not ask.
     regions: bool,
+    /// Whether it can open a region to allocate into: whether `regionBegin`
+    /// is anywhere in it. If it cannot, the runtime never asks whether one
+    /// is open -- a question every allocation and every free would
+    /// otherwise have to answer. See `aot/src/region.rs`.
+    arenas: bool,
 }
 
 impl<'p> Module<'p> {
@@ -218,6 +223,7 @@ impl<'p> Module<'p> {
             threaded: spawns(program),
             cycles: ties_knots(program),
             regions: makes_regions(program),
+            arenas: uses(program, &[Prim::RegionBegin]),
         }
     }
 
@@ -1755,9 +1761,11 @@ impl<'p> Module<'p> {
         }
         let threads = self.threads_part();
         let first_only = format!(
-            "@meadow_threaded = constant i8 {}\n@meadow_cycles = constant i8 {}\n\n",
+            "@meadow_threaded = constant i8 {}\n@meadow_cycles = constant i8 {}\n\
+             @meadow_arenas = constant i8 {}\n\n",
             u8::from(self.threaded),
-            u8::from(self.cycles)
+            u8::from(self.cycles),
+            u8::from(self.arenas)
         );
         let methods = self.methods.len();
         let strings: String = self

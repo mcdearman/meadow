@@ -79,6 +79,14 @@ use MeadowBoot.Lex.Token.*
     | OrTail = nogroup line "or" operand
     | AndE = first indent(ands)
     | AndTail = nogroup line "and" operand
+    -- a chain of operators broken at its loosest first, by meadow fmt's
+    -- table, not the program's fixities: each part a group in turn
+    | Ops =
+        tiers(
+          "|"; "=" ":=" "<-" trailing; ":"; "->" "=>" trailing; "!";
+          "|>" "<|" "$" ">>=" ">>"; "or" "||"; "and" "&&";
+          "==" "!=" "/=" "<" ">" "<=" ">="; other; "+" "-"; "*" "/" "%"
+        )(first rest)
     | BraceE =
         when 0 items("{" items tail "}")(
           "{"

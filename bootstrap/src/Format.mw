@@ -22,6 +22,8 @@ use MeadowBoot.Lex.Token.*
   pub Style for Surface
   indent 2
   width 100
+  -- a macro body's entry that reads as Meadow is laid out as Meadow
+  reparse "|" parseSurfaceArm else parseSurfaceExpr
     -- a declaration to a line, at the margin
     | File = decls(newline)
     -- an attribute on a line of its own, or beside what it is on, as it was

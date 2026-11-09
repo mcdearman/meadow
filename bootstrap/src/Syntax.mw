@@ -51,6 +51,8 @@ use Std.Result.Result.*
   pub Surface
   lexer Token
   lookahead 5
+  -- the rules a macro body's entries are read as, for the formatter
+  starts { Arm, Expr }
   tokens {
     "int" = Int _,
     "real" = Real _,

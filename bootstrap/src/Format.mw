@@ -95,11 +95,20 @@ use MeadowBoot.Lex.Token.*
           "|>" "<|" "$" ">>=" ">>"; "or" "||"; "and" "&&";
           "==" "!=" "/=" "<" ">" "<=" ">="; other; "+" "-"; "*" "/" "%"
         )(first rest)
+    -- a brace's things between commas a line each where it breaks, each as
+    -- a chain of operators, `|` looser than `=`: an update's `cx | f = v`
+    -- breaks before its `|` and then after its `=`
     | BraceE =
         when 0 items("{" items tail "}")(
           "{"
-          when 7+ items(indent(line items(tight "," fill 3 as InterpE)))(indent(line items(tight "," line)))
-          indent(line tail) line "}"
+          when 7+ items(indent(line items(tight "," fill 3 as InterpE)) indent(line tail))(
+            indent(
+              line
+              chain("," ";" sep; "|"; "=" trailing)(items tail)
+              through(BraceItem FieldValue BraceTail UpdFields UpdBares UpdBare UpdSet UpdField UpdValue)
+            )
+          )
+          line "}"
         )
     -- a `trait`'s or an `impl`'s members a line each, a step in; `{}` when
     -- there are none

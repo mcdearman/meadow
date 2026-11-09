@@ -891,7 +891,7 @@ fun formatFile (width : Int) (path : String) : Bool ! { Fs, Console | e } =
   match readToString path with
   | Err why -> (let u = writeOutput "== ${path}\n! cannot read it: ${why}\n" in False)
   | Ok text ->
-      match Fmt.setOut width text with
+      match Fmt.setOutUnchecked width text with
       | None -> (let u = writeOutput "== ${path}\n! no formatter is ${show width} wide\n" in False)
       | Just out ->
           let body = if S.endsWith "\n" out then S.take out (S.byteLength out - 1) else out in

@@ -13,6 +13,7 @@
 use Lingua (format!)
 use MeadowBoot.Syntax
 use Std.Maybe.Maybe.*
+use Lingua.Format as LinguaF
 use Std.Collections.Vector as V
 use MeadowBoot.Lex (lex, Lexed)
 use MeadowBoot.Lex.Token.*
@@ -145,6 +146,17 @@ use MeadowBoot.Lex.Token.*
 @pub fun setOut (width : Int) (text : String) : Maybe String =
   match parseSurface text with
   | (g, _) -> Just (formatStyleWithin (if printable text then width else 0) g)
+
+-- The same, laid out with no check that what is written is the input's text:
+-- what the comparison with `meadow fmt` calls, so that a fault in laying out
+-- shows as one. `setOut`, through `format!`'s own check, gives such a text
+-- back as it was.
+@pub fun setOutUnchecked (width : Int) (text : String) : Maybe String =
+  match parseSurface text with
+  | (g, _) ->
+      if width > 0 and printable text then
+        Just (LinguaF.layoutUnchecked (LinguaF.within linguaStyle_style width) g)
+      else Just (formatStyleWithin 0 g)
 
 fun printable (text : String) : Bool =
   let l = lex text in

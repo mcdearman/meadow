@@ -156,8 +156,9 @@ use MeadowBoot.Lex.Token.*
     -- a constructor in a pattern, and what it holds a line each, a step in,
     -- where they do not fit
     | ConPat = name qual indent(line args(line))
-    -- an attribute's arguments on its line, or an item a line, a step in
-    | AttrArgs = "(" indent(cut metas(tight "," line)) cut ")"
+    -- an attribute's arguments on its line, or an item a line, a step in;
+    -- one is never parted from its brackets
+    | AttrArgs = when 1 metas("(" tight metas tight ")")("(" indent(cut metas(tight "," line)) cut ")")
     | DataDecl = group 60("data" name params indent(line "=" variants(line "|")))
     | RowBraces =
         when 0 labels("{" labels tail "}")("{" indent(line labels(tight "," line)) line tail "}")

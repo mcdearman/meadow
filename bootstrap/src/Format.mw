@@ -111,10 +111,22 @@ use MeadowBoot.Lex.Token.*
     | BraceGroup =
         "{"
         entries own MacCall 4(
-          "|"; "=" ":=" "<-" trailing; ":"; "->" "=>" trailing; "!";
+          "," ";" sep; "|"; "=" ":=" "<-" trailing; ":"; "->" "=>" trailing; "!";
           "|>" "<|" "$" ">>=" ">>"; "or" "||"; "and" "&&";
           "==" "!=" "/=" "<" ">" "<=" ">="; other; "+" "-"; "*" "/" "%"
-        )(when 0 trees(trees)(indent(line trees) line))
+        )(
+          when 0 trees(trees)(
+            indent(
+              line
+              chain(
+                "," ";" sep; "|"; "=" ":=" "<-" trailing; ":"; "->" "=>" trailing; "!";
+                "|>" "<|" "$" ">>=" ">>"; "or" "||"; "and" "&&";
+                "==" "!=" "/=" "<" ">" "<=" ">="; other; "+" "-"; "*" "/" "%"
+              )(trees)
+            )
+            line
+          )
+        )
         "}"
     -- a string's holes are never cut
     | InterpE = "interp_start" flat(first mids) "interp_end"

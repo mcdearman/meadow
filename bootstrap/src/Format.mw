@@ -22,6 +22,10 @@ use MeadowBoot.Lex.Token.*
   pub Style for Surface
   indent 2
   width 100
+  -- a declaration under `@fmt(skip)`, and a `macro`, whose rules are
+  -- templates whose shape only their writer knows, are kept as written
+  skip "@fmt(skip)"
+  skip "macro"
   -- a macro body's entry that reads as Meadow is laid out as Meadow
   reparse "|" parseSurfaceArm else parseSurfaceExpr
     -- a declaration to a line, at the margin
@@ -32,13 +36,14 @@ use MeadowBoot.Lex.Token.*
     -- a declaration's body a step in after its `=`, or on its line: that is
     -- what breaks first. Its head breaks next, as rustfmt breaks a
     -- signature: its type on a line of its own four in, and then each thing
-    -- it takes a line of its own four in.
+    -- it takes a line of its own four in. Its clauses are on its line if it
+    -- all fits, and a line each, a step in, if not.
     | FunItem =
-        group("fun" name group(indent 4(line params(line))) indent 4(annot)) body clauses
-    | DefItem = group("def" pat indent 4(annot)) body clauses
+        group(group("fun" name group(indent 4(line params(line))) indent 4(annot)) body) clauses
+    | DefItem = group(group("def" pat indent 4(annot)) body) clauses
     | Annot = nogroup line ":" ty implies eff
     | Body = nogroup "=" indent(line expr)
-    | Clause = aswritten "|" name params "=" indent(line body)
+    | Clause = nogroup indent(line "|" group(name params "=" indent(line body)))
     -- a list, a tuple, a record or an array on one line if it fits, and an
     -- item a line, a step in, with its comma, if not
     | BrackE =
@@ -135,7 +140,7 @@ use MeadowBoot.Lex.Token.*
     -- `use`: what it brings in after its path, hugging its line where they
     -- are a list, or the path and the names a line each, a step in
     | UseDecl = "use" indent(line path glob alias line hug UseNames+(names))
-    | Variant = attrs name indent 0(line args(line))
+    | Variant = attrs name indent 2(line args(line))
     | DataDecl = group 60("data" name params indent(line "=" variants(line "|")))
     | RowBraces =
         when 0 labels("{" labels tail "}")("{" indent(line labels(tight "," line)) line tail "}")

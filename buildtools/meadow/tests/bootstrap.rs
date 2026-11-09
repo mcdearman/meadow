@@ -104,7 +104,7 @@ fn meadowboot(args: &[String]) -> String {
         c.env("MEADOWBOOT_SET", "macros=Glade");
         c.env("MEADOW", meadow());
     }
-    let out = c.output().expect("MeadowBoot runs");
+    let out = output_within(c, args);
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(
         !stdout.is_empty(),
@@ -121,6 +121,53 @@ fn meadowboot(args: &[String]) -> String {
         );
     }
     stdout
+}
+
+/// What `c` writes, if it ends within `MEADOWBOOT_PATIENCE` seconds (600 if
+/// unset). A run that spins is killed and named, with `args`: a formatter
+/// that loops used to hold the whole test for hours, at full CPU, saying
+/// nothing.
+fn output_within(mut c: Command, args: &[String]) -> std::process::Output {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let patience = std::env::var("MEADOWBOOT_PATIENCE")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(600);
+    let mut child = c
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("MeadowBoot runs");
+    // Read both pipes as the child writes them, so that a full one never
+    // stops it.
+    let drain = |mut r: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut v = Vec::new();
+            let _ = r.read_to_end(&mut v);
+            v
+        })
+    };
+    let out = drain(Box::new(child.stdout.take().unwrap()));
+    let err = drain(Box::new(child.stderr.take().unwrap()));
+    let deadline = Instant::now() + Duration::from_secs(patience);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("MeadowBoot runs") {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("MeadowBoot ran for more than {patience} seconds on {args:?}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    std::process::Output {
+        status,
+        stdout: out.join().unwrap(),
+        stderr: err.join().unwrap(),
+    }
 }
 
 /// Every `.mw` file under `dirs`, but what a build wrote.
@@ -1143,6 +1190,13 @@ fn every_source_is_set_out_as_meadow_fmt_sets_it_out() {
                     .map(|l| format!("{}\n", l.strip_prefix("  ").unwrap_or(l)))
                     .collect();
                 let read = std::fs::read_to_string(p).unwrap_or_default();
+                // The dump ends every line, the last too: a file with no
+                // line break at its end, which a string left open runs to,
+                // is compared without one.
+                let (written, read) = (
+                    written.trim_end_matches('\n'),
+                    read.trim_end_matches(['\n', '\r']),
+                );
                 let bare = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
                 let words = |s: &str| {
                     tokenize(Source::new(SourceKind::Interactive, s.into()))
@@ -1151,7 +1205,7 @@ fn every_source_is_set_out_as_meadow_fmt_sets_it_out() {
                         .map(|t| s[t.span.start as usize..t.span.end as usize].to_string())
                         .collect::<Vec<_>>()
                 };
-                bare(&written) != bare(&read) || words(&written) != words(&read)
+                bare(written) != bare(read) || words(written) != words(read)
             })
             .map(|(p, _)| p.display().to_string())
             .collect();

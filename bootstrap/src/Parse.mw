@@ -2027,7 +2027,7 @@ fun pipeL (c : Cx) (hs : [Int]) (d : Int) (s : Syn) (over : Maybe Meta) : [Strin
 -- A left fold: the last is called with the rest, which are evaluated first.
 -- That is the plain call if either side is inert, and `(\$pipe -> f $pipe)
 -- rest` if not, as `pipe` in `meadow-parser` has it.
-fun pipes(c : Cx) (hs : [Int]) (d : Int) (ors : [Syn]) (over : Maybe Meta) : [String] =
+fun pipes (c : Cx) (hs : [Int]) (d : Int) (ors : [Syn]) (over : Maybe Meta) : [String] =
   let n = V.len ors in
   match V.get ors (n - 1) with
   | None -> []

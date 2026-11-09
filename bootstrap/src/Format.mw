@@ -1,0 +1,101 @@
+-- MeadowBoot's formatter: `meadow fmt`'s layout, declared against Meadow's
+-- grammar (`Syntax`) with Lingua's `format!`.
+--
+-- `meadow fmt` (`buildtools/meadow-fmt`) prints a file from its tokens; this
+-- lays out the lossless tree the parser makes, which holds the same tokens
+-- and the comments and blank lines between them. What each rule says is what
+-- `pretty.rs` does for that shape: a body a step in after its `=` or `->`, an
+-- `else` starting a line where one line does not hold the `if`, an arm to a
+-- line under its `match`. The two are compared file by file, at several
+-- widths, by `every_source_is_set_out_as_meadow_fmt_sets_it_out` in
+-- `buildtools/meadow/tests/bootstrap.rs`.
+
+use Lingua (format!)
+use MeadowBoot.Syntax
+use Std.Maybe.Maybe.*
+
+@pub format! {
+  pub Style for Surface
+  indent 2
+  width 100
+    -- a declaration to a line, at the margin
+    | File = decls(newline)
+    -- an attribute on a line of its own, or beside what it is on, as it was
+    -- written
+    | Decl = attrs(aswritten) aswritten item
+    -- a declaration's body a step in after its `=`, or on its line: that is
+    -- what breaks first. Its head breaks next, as rustfmt breaks a
+    -- signature: its type on a line of its own four in, and then each thing
+    -- it takes a line of its own four in.
+    | FunItem =
+        group("fun" name group(indent 4(line params(line))) indent 4(annot)) body clauses
+    | DefItem = group("def" pat indent 4(annot)) body clauses
+    | Annot = nogroup line ":" ty implies eff
+    | Body = nogroup "=" indent(line expr)
+    | Clause = aswritten "|" name params "=" indent(line body)
+    -- a list, a tuple, a record or an array on one line if it fits, and an
+    -- item a line, a step in, with its comma, if not
+    | BrackE = "[" indent(cut body) cut "]"
+    | CommaItem = tight "," line expr
+    | ArrE =
+        "#" tight "["
+        when 7+ items(indent(cut items(tight "," fill 3)))(indent(cut items(tight "," line)))
+        cut "]"
+    -- brackets around one thing never break where they are, and what is in
+    -- them is a column in from the bracket; a tuple is a list like the rest
+    -- with commas
+    | Paren =
+        when 1 elems("(" tight when LamE(elems)(indent 1(elems)) tight annot ")")(
+          "(" indent(cut elems(tight "," line)) annot cut ")"
+        )
+    -- many short things are run on, as many to a line as fit
+    | UseNames =
+        "("
+        when 7+ items(indent(cut items(tight "," fill 3)))(indent(cut items(tight "," line)))
+        cut ")"
+    -- an application: what is applied, then each argument a line a step in
+    -- where they do not fit on one
+    | Base = head indent(line args(line))
+    -- a chain of `or`, `and` or `|>` broken before each, a step in
+    | PipeL = first indent(pipes)
+    | Pipe = nogroup line "|>" operand
+    | OrE = first indent(ors)
+    | OrTail = nogroup line "or" operand
+    | AndE = first indent(ands)
+    | AndTail = nogroup line "and" operand
+    | BraceE = "{" indent(line items(tight "," line)) line tail "}"
+    -- a `trait`'s or an `impl`'s members a line each, a step in; `{}` when
+    -- there are none
+    | TraitDecl = "trait" name params supers "{" indent(newline items(newline)) cut "}"
+    | ImplDecl = "impl" tr tys context "{" indent(newline items(newline)) cut "}"
+    -- a record's fields, or an effect's operations, on one line if they fit
+    -- and a line each, with their commas, if not
+    | RecTy = "{" indent(line fields(tight "," line)) line tail "}"
+    -- `let`: each binding's value a step in after its `=`, and its `in`
+    -- after the value, breaking together; the body after `in`. One step and
+    -- its body are one line only while that is short, and two steps or more
+    -- are a line each.
+    | PatBind = nogroup rec pat params annot "=" indent(line value)
+    | FunBind = nogroup "fun" name params annot "=" indent(line value)
+    | LetE =
+        group 60(
+          breaks 2 body group("let" binds line "in")
+          when LetE(newline body)(ifbroke(space, line) align(body))
+        )
+    -- `if`: `then` on the line of its `if`, what it answers after it or a
+    -- step in under it, and `else` starting a line where it all does not fit
+    | IfE = "if" cond "then" group(indent(line yes)) line "else" when IfE(chained no)(group(indent(line no)))
+    -- a lambda's body after its arrow, or a step in under it
+    | LamE = "\\" tight params "->" indent(line body)
+    -- `match`: an arm to a line under it, each arm's body four in after
+    -- its arrow where it does not fit; two arms that fit a short line stay
+    -- on it, and three or more are a line each
+    | MatchE = group 60(breaks 3 arms "match" scrutinee "with" arms)
+    | Arm = line "|" pat guard "->" indent 4(line body)
+}
+
+-- `text` set out at `width` columns, as `meadow fmt --width width` sets it
+-- out: 0 only indents.
+@pub fun setOut (width : Int) (text : String) : Maybe String =
+  match parseSurface text with
+  | (g, _) -> Just (formatStyleWithin width g)

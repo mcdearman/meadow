@@ -1092,6 +1092,53 @@ fn every_source_parses_as_meadow_parser_parses_it() {
     );
 }
 
+// --- formatting ----------------------------------------------------------------
+
+/// The widths the formatters are compared at. Every source here is set out at
+/// the first already, so `meadow fmt` gives each back as it is there; the
+/// narrower ones make it lay out nearly every file again -- at 80 columns,
+/// 107 of the 145 change, and more at each narrower one.
+const FORMAT_WIDTHS: &[usize] = &[100, 80, 60, 40];
+
+/// `text` as `meadow fmt --width width` sets it out, as MeadowBoot's `format`
+/// writes it: each line two spaces in, so that none starts with `== `.
+fn set_out(text: &str, width: usize) -> String {
+    meadow_fmt::format_within(text, width)
+        .lines()
+        .map(|l| format!("  {l}\n"))
+        .collect()
+}
+
+/// Every source set out by MeadowBoot's formatter -- Lingua's `format!`,
+/// declared against MeadowBoot's grammar -- as `meadow fmt` sets it out, at
+/// each of [`FORMAT_WIDTHS`].
+#[test]
+fn every_source_is_set_out_as_meadow_fmt_sets_it_out() {
+    let files = sources(&["lib", "examples", "benches", "bootstrap", "glade", "silo"]);
+    assert!(files.len() > 50, "only {} sources found", files.len());
+    let mut failed = Vec::new();
+    for &width in FORMAT_WIDTHS {
+        let args = ["format".to_string(), "--width".to_string(), width.to_string()];
+        let theirs = per_file_with(&args, &files);
+        let bad = differences(&theirs, |p| {
+            set_out(&std::fs::read_to_string(p).unwrap_or_default(), width)
+        });
+        eprintln!(
+            "at {width} columns, {} of {} files are set out alike",
+            files.len() - bad.len(),
+            files.len()
+        );
+        if !bad.is_empty() {
+            failed.push(format!(
+                "at {width} columns, {} files differ:\n\n{}",
+                bad.len(),
+                bad.iter().take(5).cloned().collect::<Vec<_>>().join("\n\n")
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n\n"));
+}
+
 // --- grouping operators by fixity ----------------------------------------------
 
 use meadow_compiler::hir;

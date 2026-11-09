@@ -19,6 +19,7 @@ mod Exhaust
 mod Tests
 mod Cek
 mod Syntax
+mod Format
 mod Parse
 mod Fixity
 mod Unit
@@ -67,6 +68,7 @@ use Std.Process as Proc
 use Std.Time (monotonic)
 use Std.Thread (parMap)
 use MeadowBoot.Macros as Mc
+use MeadowBoot.Format as Fmt
 use MeadowBoot.Macros (Wire)
 
 -- The command line is `meadow`'s, command for command and flag for flag
@@ -348,6 +350,10 @@ cli! {
     | lex "Each file's tokens, one a line, and then what is wrong in them" {
       files : [String] "the files to read"
     }
+    | format "Each file set out by MeadowBoot's formatter, its lines two spaces in" {
+      files : [String] "the files to read"
+      width : Option Int = 100 "How many columns a line may be: 100, 80, 60 or 40" value "COLUMNS"
+    }
     | eval "Run each program of core with the CEK machine, and say its value" {
       files : [String] "core, as the Rust compiler writes it"
     }
@@ -444,6 +450,8 @@ fun run (every : CliOptions) (cli : Cli) =
                  if r.exact then ["--exact"] else []
                ]))
   | Cli.Lex r -> finish (V.foldl (\ok p -> lexFile p and ok) True r.files)
+  | Cli.Format r ->
+      finish (V.foldl (\ok p -> formatFile r.width p and ok) True r.files)
   | Cli.Eval r -> finish (V.foldl (\ok p -> evalFile p and ok) True r.files)
   | Cli.Parse r -> finish (V.foldl (\ok p -> parseFile p and ok) True r.files)
   | Cli.Fixity r -> finish (fixityFiles r.files)
@@ -876,6 +884,20 @@ fun lexFile (path : String) : Bool ! { Fs, Console | e } =
   match readToString path with
   | Err why -> (let u = writeOutput "== ${path}\n! cannot read it: ${why}\n" in False)
   | Ok text -> (let u = writeOutput "== ${path}\n${dump (lex text)}" in True)
+
+-- `path` set out by MeadowBoot's formatter at `width` columns, under a line
+-- naming it, each of its lines two spaces in so that none reads as `== `.
+fun formatFile (width : Int) (path : String) : Bool ! { Fs, Console | e } =
+  match readToString path with
+  | Err why -> (let u = writeOutput "== ${path}\n! cannot read it: ${why}\n" in False)
+  | Ok text ->
+      match Fmt.setOut width text with
+      | None -> (let u = writeOutput "== ${path}\n! no formatter is ${show width} wide\n" in False)
+      | Just out ->
+          let body = if S.endsWith "\n" out then S.take out (S.byteLength out - 1) else out in
+          let lines = if out == "" then [] else S.split "\n" body in
+          let u = writeOutput "== ${path}\n${S.join "" (V.map (\l -> "  ${l}\n") lines)}" in
+          True
 
 -- --- running macros ------------------------------------------------------------
 --

@@ -1132,12 +1132,26 @@ fn every_source_is_set_out_as_meadow_fmt_sets_it_out() {
         ];
         let theirs = per_file_with(&args, &files);
         // Worse than a layout that differs: text that is not the file's.
-        // Formatting changes the space between tokens and nothing else.
+        // Formatting changes the space between tokens and nothing else: the
+        // same characters, and the same tokens, so that two are not joined
+        // into one nor one parted into two.
         let unlike: Vec<String> = theirs
             .iter()
             .filter(|(p, ours)| {
+                let written: String = ours
+                    .lines()
+                    .map(|l| format!("{}\n", l.strip_prefix("  ").unwrap_or(l)))
+                    .collect();
+                let read = std::fs::read_to_string(p).unwrap_or_default();
                 let bare = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-                bare(ours) != bare(&std::fs::read_to_string(p).unwrap_or_default())
+                let words = |s: &str| {
+                    tokenize(Source::new(SourceKind::Interactive, s.into()))
+                        .tokens
+                        .iter()
+                        .map(|t| s[t.span.start as usize..t.span.end as usize].to_string())
+                        .collect::<Vec<_>>()
+                };
+                bare(&written) != bare(&read) || words(&written) != words(&read)
             })
             .map(|(p, _)| p.display().to_string())
             .collect();

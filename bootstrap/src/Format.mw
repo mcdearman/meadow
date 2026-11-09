@@ -42,7 +42,7 @@ use MeadowBoot.Lex.Token.*
     -- a list, a tuple, a record or an array on one line if it fits, and an
     -- item a line, a step in, with its comma, if not
     | BrackE =
-        when + "," ";" body("[" indent(cut body) cut "]")("[" tight indent 1(body) tight "]")
+        when + "," ";" body("[" indent(cut body) cut "]")("[" tight when Paren BrackE BraceE(body)(indent 1(body)) tight "]")
     | BrackBody = nogroup first tail
     | VecTail = nogroup when 7+ items(filled 4 items)(items)
     | ListTail = nogroup items

@@ -140,7 +140,15 @@ use MeadowBoot.Lex.Token.*
     -- `use`: what it brings in after its path, hugging its line where they
     -- are a list, or the path and the names a line each, a step in
     | UseDecl = "use" indent(line path glob alias line hug UseNames+(names))
-    | Variant = attrs name indent 2(line args(line))
+    -- a variant's name and what it holds a line each, a step in, where they
+    -- do not fit; after its attributes, its name too
+    | Variant =
+        when 0 attrs(attrs name indent 2(line args(line)))(indent 2(attrs(line) line name line args(line)))
+    -- a constructor in a pattern, and what it holds a line each, a step in,
+    -- where they do not fit
+    | ConPat = name qual indent(line args(line))
+    -- an attribute's arguments on its line, or an item a line, a step in
+    | AttrArgs = "(" indent(cut metas(tight "," line)) cut ")"
     | DataDecl = group 60("data" name params indent(line "=" variants(line "|")))
     | RowBraces =
         when 0 labels("{" labels tail "}")("{" indent(line labels(tight "," line)) line tail "}")
@@ -171,7 +179,7 @@ use MeadowBoot.Lex.Token.*
     -- its arrow where it does not fit; two arms that fit a short line stay
     -- on it, and three or more are a line each
     | MatchE = group 60(breaks 3 arms "match" scrutinee "with" arms)
-    | Arm = line "|" pat guard "->" indent 4(line body)
+    | Arm = line "|" pat guard "->" group(indent 4(line body))
 }
 
 -- `text` set out at `width` columns, as `meadow fmt --width width` sets it

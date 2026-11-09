@@ -154,8 +154,18 @@ use MeadowBoot.Lex.Token.*
     | Variant =
         when 0 attrs(attrs name indent 2(line args(line)))(indent 2(attrs(line) line name line args(line)))
     -- a constructor in a pattern, and what it holds a line each, a step in,
-    -- where they do not fit
-    | ConPat = name qual indent(line args(line))
+    -- where they do not fit; a record pattern last hugs its line
+    | ConPat = name qual indent(line hug RecPat(args(line)))
+    -- a tuple type an item a line, a step in, where it does not fit, as a
+    -- tuple is; one type in brackets never parted from them
+    | TParen = when 1 tys("(" tight tys tight ")")("(" indent(cut tys(tight "," line)) cut ")")
+    -- a record pattern's fields as a brace's: run on where they are many
+    | RecPat =
+        when 0 fields("{" fields open "}")(
+          "{"
+          when 7+ fields(indent(line fields(tight "," fill 3 as InterpE)))(indent(line fields(tight "," line)))
+          indent(line open) line "}"
+        )
     -- an attribute's arguments on its line, or an item a line, a step in;
     -- one is never parted from its brackets
     | AttrArgs = when 1 metas("(" tight metas tight ")")("(" indent(cut metas(tight "," line)) cut ")")

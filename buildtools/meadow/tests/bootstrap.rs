@@ -1180,8 +1180,10 @@ fn every_source_is_set_out_as_meadow_fmt_sets_it_out() {
         let theirs = per_file_with(&args, &files);
         // Worse than a layout that differs: text that is not the file's.
         // Formatting changes the space between tokens and nothing else: the
-        // same characters, and the same tokens, so that two are not joined
-        // into one nor one parted into two.
+        // same tokens, so that two are not joined into one nor one parted
+        // into two, and the same comments in the same order. A separator may
+        // move from after a comment to before it, as `meadow fmt` moves a
+        // comma onto the line it ends, so the two are compared apart.
         let unlike: Vec<String> = theirs
             .iter()
             .filter(|(p, ours)| {
@@ -1197,15 +1199,27 @@ fn every_source_is_set_out_as_meadow_fmt_sets_it_out() {
                     written.trim_end_matches('\n'),
                     read.trim_end_matches(['\n', '\r']),
                 );
-                let bare = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-                let words = |s: &str| {
-                    tokenize(Source::new(SourceKind::Interactive, s.into()))
-                        .tokens
-                        .iter()
-                        .map(|t| s[t.span.start as usize..t.span.end as usize].to_string())
-                        .collect::<Vec<_>>()
+                // Each token's text, and what is between them but blank
+                // space: the comments, run together.
+                let parts = |s: &str| {
+                    let spans: Vec<(usize, usize)> =
+                        tokenize(Source::new(SourceKind::Interactive, s.into()))
+                            .tokens
+                            .iter()
+                            .map(|t| (t.span.start as usize, t.span.end as usize))
+                            .collect();
+                    let words: Vec<&str> = spans.iter().map(|&(a, b)| &s[a..b]).collect();
+                    let mut comments = String::new();
+                    let mut at = 0;
+                    for &(a, b) in spans.iter().chain([(s.len(), s.len())].iter()) {
+                        if a > at {
+                            comments.extend(s[at..a].chars().filter(|c| !c.is_whitespace()));
+                        }
+                        at = at.max(b);
+                    }
+                    (words.join("\u{0}"), comments)
                 };
-                bare(written) != bare(read) || words(written) != words(read)
+                parts(written) != parts(read)
             })
             .map(|(p, _)| p.display().to_string())
             .collect();

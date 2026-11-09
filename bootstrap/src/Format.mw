@@ -39,9 +39,9 @@ use MeadowBoot.Lex.Token.*
     -- a list, a tuple, a record or an array on one line if it fits, and an
     -- item a line, a step in, with its comma, if not
     | BrackE = "[" indent(cut body) cut "]"
-    | BrackBody = first tail
-    | VecTail = items
-    | ListTail = items
+    | BrackBody = nogroup first tail
+    | VecTail = nogroup when 7+ items(filled 4 items)(items)
+    | ListTail = nogroup items
     | CommaItem = nogroup tight "," line expr
     | SemiItem = nogroup tight ";" line expr
     | ArrE =
@@ -79,9 +79,11 @@ use MeadowBoot.Lex.Token.*
     | AndE = first indent(ands)
     | AndTail = nogroup line "and" operand
     | BraceE =
-        "{"
-        when 7+ items(indent(line items(tight "," fill 3)))(indent(line items(tight "," line)))
-        indent(line tail) line "}"
+        when 0 items("{" items tail "}")(
+          "{"
+          when 7+ items(indent(line items(tight "," fill 3)))(indent(line items(tight "," line)))
+          indent(line tail) line "}"
+        )
     -- a `trait`'s or an `impl`'s members a line each, a step in; `{}` when
     -- there are none
     | TraitDecl = "trait" name params supers "{" indent(newline items(newline)) cut "}"
@@ -93,6 +95,10 @@ use MeadowBoot.Lex.Token.*
     | EffectAlias = "=" broken row
     -- a `data`'s variants on its line while that is short, and each after
     -- `=` or `|` on a line of its own, a step in, if not
+    -- a macro's body: its lines as they were written, a step in, and its
+    -- closing bracket back out (what meadow fmt does with each entry is
+    -- still to come: see what Lingua is asked)
+    | BraceGroup = "{" indent(aswritten trees(aswritten)) aswritten "}"
     -- a string's holes are never cut
     | InterpE = "interp_start" flat(first mids) "interp_end"
     -- `use`: what it brings in after its path, hugging its line where they
@@ -100,8 +106,10 @@ use MeadowBoot.Lex.Token.*
     | UseDecl = "use" indent(line path glob alias line hug UseNames+(names))
     | Variant = attrs name indent 0(line args(line))
     | DataDecl = group 60("data" name params indent(line "=" variants(line "|")))
-    | RowBraces = "{" indent(line labels(tight "," line)) line tail "}"
-    | RecTy = "{" indent(line fields(tight "," line)) line tail "}"
+    | RowBraces =
+        when 0 labels("{" labels tail "}")("{" indent(line labels(tight "," line)) line tail "}")
+    | RecTy =
+        when 0 fields("{" fields tail "}")("{" indent(line fields(tight "," line)) line tail "}")
     -- `let`: each binding's value a step in after its `=`, and its `in`
     -- after the value, breaking together; the body after `in`. One step and
     -- its body are one line only while that is short, and two steps or more
@@ -111,7 +119,7 @@ use MeadowBoot.Lex.Token.*
     | LetE =
         group 60(
           breaks 2 body group("let" binds line "in")
-          when LetE(newline body)(ifbroke(space, line) align(body))
+          when LetE(newline aswritten body)(ifbroke(space, line) align(body))
         )
     -- `if`: `then` on the line of its `if`, what it answers after it or a
     -- step in under it, and `else` starting a line where it all does not fit

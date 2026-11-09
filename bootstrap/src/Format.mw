@@ -39,6 +39,9 @@ use MeadowBoot.Lex.Token.*
     -- a list, a tuple, a record or an array on one line if it fits, and an
     -- item a line, a step in, with its comma, if not
     | BrackE = "[" indent(cut body) cut "]"
+    | BrackBody = first tail
+    | VecTail = items
+    | ListTail = items
     | CommaItem = nogroup tight "," line expr
     | SemiItem = nogroup tight ";" line expr
     | ArrE =
@@ -51,7 +54,11 @@ use MeadowBoot.Lex.Token.*
     -- them is a column in from the bracket; a tuple is a list like the rest
     -- with commas
     | Paren =
-        when 1 elems("(" tight when LamE(elems)(indent 1(elems)) tight annot ")")(
+        when 1 elems("(" tight when LamE(elems)(indent 1(when LetE(wide elems)(elems))) annot tight ")")(
+          "(" indent(cut elems(tight "," line)) annot cut ")"
+        )
+    | PatParen =
+        when 1 elems("(" tight indent 1(elems) annot tight ")")(
           "(" indent(cut elems(tight "," line)) annot cut ")"
         )
     -- many short things are run on, as many to a line as fit
@@ -62,8 +69,8 @@ use MeadowBoot.Lex.Token.*
     -- an application: what is applied, then each argument a line a step in
     -- where they do not fit on one
     | Base =
-        head
-        indent(line hug LamE LetE IfE MatchE HandleE BraceE Paren.LamE Paren+ BrackE.LamE BrackE+ "," ";"(args(line)))
+        when HandleE(head args(line))(head
+        indent(line hug LamE LetE IfE MatchE HandleE BraceE Paren.LamE Paren+ BrackE.LamE BrackE+ "," ";"(args(line))))
     -- a chain of `or`, `and` or `|>` broken before each, a step in
     | PipeL = first indent(pipes)
     | Pipe = nogroup line "|>" operand
@@ -74,7 +81,7 @@ use MeadowBoot.Lex.Token.*
     | BraceE =
         "{"
         when 7+ items(indent(line items(tight "," fill 3)))(indent(line items(tight "," line)))
-        line tail "}"
+        indent(line tail) line "}"
     -- a `trait`'s or an `impl`'s members a line each, a step in; `{}` when
     -- there are none
     | TraitDecl = "trait" name params supers "{" indent(newline items(newline)) cut "}"
@@ -86,6 +93,12 @@ use MeadowBoot.Lex.Token.*
     | EffectAlias = "=" broken row
     -- a `data`'s variants on its line while that is short, and each after
     -- `=` or `|` on a line of its own, a step in, if not
+    -- a string's holes are never cut
+    | InterpE = "interp_start" flat(first mids) "interp_end"
+    -- `use`: what it brings in after its path, hugging its line where they
+    -- are a list, or the path and the names a line each, a step in
+    | UseDecl = "use" indent(line path glob alias line hug UseNames+(names))
+    | Variant = attrs name indent 0(line args(line))
     | DataDecl = group 60("data" name params indent(line "=" variants(line "|")))
     | RowBraces = "{" indent(line labels(tight "," line)) line tail "}"
     | RecTy = "{" indent(line fields(tight "," line)) line tail "}"
@@ -106,6 +119,7 @@ use MeadowBoot.Lex.Token.*
     -- `handle`: its clauses after `with`, on its line if they fit, and a line
     -- each, a step in, if not
     | HandleE = "handle" expr "with" "{" indent(line arms(tight "," line)) line "}"
+    | UpdSet = name "=" indent(line value)
     | HArm = op param resume "->" indent(line body)
     -- a lambda's body after its arrow, or a step in under it
     | LamE = "\\" tight params "->" indent(line body)

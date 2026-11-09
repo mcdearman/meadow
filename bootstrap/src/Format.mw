@@ -49,14 +49,14 @@ use MeadowBoot.Lex.Token.*
     | BrackE =
         when + "," ";" body("[" indent(cut body) cut "]")("[" tight when Paren BrackE BraceE(body)(indent 1(body)) tight "]")
     | BrackBody = nogroup first tail
-    | VecTail = nogroup when 7+ items(filled 4 items)(items)
+    | VecTail = nogroup when 7+ items(filled 4 items as InterpE)(items)
     | ListTail = nogroup items
     | CommaItem = nogroup tight "," line expr
     | SemiItem = nogroup tight ";" line expr
     | ArrE =
         when 1 items("#" tight "[" tight indent 2(items) tight "]")(
           "#" tight "["
-          when 7+ items(indent(cut items(tight "," fill 3)))(indent(cut items(tight "," line)))
+          when 7+ items(indent(cut items(tight "," fill 3 as InterpE)))(indent(cut items(tight "," line)))
           cut "]"
         )
     -- brackets around one thing never break where they are, and what is in
@@ -98,7 +98,7 @@ use MeadowBoot.Lex.Token.*
     | BraceE =
         when 0 items("{" items tail "}")(
           "{"
-          when 7+ items(indent(line items(tight "," fill 3)))(indent(line items(tight "," line)))
+          when 7+ items(indent(line items(tight "," fill 3 as InterpE)))(indent(line items(tight "," line)))
           indent(line tail) line "}"
         )
     -- a `trait`'s or an `impl`'s members a line each, a step in; `{}` when

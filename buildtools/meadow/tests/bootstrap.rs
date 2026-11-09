@@ -1116,9 +1116,20 @@ fn set_out(text: &str, width: usize) -> String {
 fn every_source_is_set_out_as_meadow_fmt_sets_it_out() {
     let files = sources(&["lib", "examples", "benches", "bootstrap", "glade", "silo"]);
     assert!(files.len() > 50, "only {} sources found", files.len());
+    // `MEADOWBOOT_SHOW_ALL` shows every file that differs, to sort them by
+    // why; five at each width otherwise.
+    let shown = if std::env::var_os("MEADOWBOOT_SHOW_ALL").is_some() {
+        usize::MAX
+    } else {
+        5
+    };
     let mut failed = Vec::new();
     for &width in FORMAT_WIDTHS {
-        let args = ["format".to_string(), "--width".to_string(), width.to_string()];
+        let args = [
+            "format".to_string(),
+            "--width".to_string(),
+            width.to_string(),
+        ];
         let theirs = per_file_with(&args, &files);
         let bad = differences(&theirs, |p| {
             set_out(&std::fs::read_to_string(p).unwrap_or_default(), width)
@@ -1132,7 +1143,11 @@ fn every_source_is_set_out_as_meadow_fmt_sets_it_out() {
             failed.push(format!(
                 "at {width} columns, {} files differ:\n\n{}",
                 bad.len(),
-                bad.iter().take(5).cloned().collect::<Vec<_>>().join("\n\n")
+                bad.iter()
+                    .take(shown)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
             ));
         }
     }

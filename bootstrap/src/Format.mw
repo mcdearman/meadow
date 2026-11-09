@@ -13,6 +13,9 @@
 use Lingua (format!)
 use MeadowBoot.Syntax
 use Std.Maybe.Maybe.*
+use Std.Collections.Vector as V
+use MeadowBoot.Lex (lex, Lexed)
+use MeadowBoot.Lex.Token.*
 
 @pub format! {
   pub Style for Surface
@@ -39,9 +42,11 @@ use Std.Maybe.Maybe.*
     | CommaItem = nogroup tight "," line expr
     | SemiItem = nogroup tight ";" line expr
     | ArrE =
-        "#" tight "["
-        when 7+ items(indent(cut items(tight "," fill 3)))(indent(cut items(tight "," line)))
-        cut "]"
+        when 1 items("#" tight "[" tight indent 2(items) tight "]")(
+          "#" tight "["
+          when 7+ items(indent(cut items(tight "," fill 3)))(indent(cut items(tight "," line)))
+          cut "]"
+        )
     -- brackets around one thing never break where they are, and what is in
     -- them is a column in from the bracket; a tuple is a list like the rest
     -- with commas
@@ -66,17 +71,22 @@ use Std.Maybe.Maybe.*
     | OrTail = nogroup line "or" operand
     | AndE = first indent(ands)
     | AndTail = nogroup line "and" operand
-    | BraceE = "{" indent(line items(tight "," line)) line tail "}"
+    | BraceE =
+        "{"
+        when 7+ items(indent(line items(tight "," fill 3)))(indent(line items(tight "," line)))
+        line tail "}"
     -- a `trait`'s or an `impl`'s members a line each, a step in; `{}` when
     -- there are none
     | TraitDecl = "trait" name params supers "{" indent(newline items(newline)) cut "}"
     | ImplDecl = "impl" tr tys context "{" indent(newline items(newline)) cut "}"
-    -- a record's fields, or an effect's operations, on one line if they fit
-    -- and a line each, with their commas, if not
     -- a `record`'s fields, and an `effect`'s operations, a line each always
     | RecordDecl = "record" name params "=" broken fields
     | EffectDecl = "effect" name params broken body
     -- an effect's row: on one line if it fits, a label a line if not
+    | EffectAlias = "=" broken row
+    -- a `data`'s variants on its line while that is short, and each after
+    -- `=` or `|` on a line of its own, a step in, if not
+    | DataDecl = group 60("data" name params indent(line "=" variants(line "|")))
     | RowBraces = "{" indent(line labels(tight "," line)) line tail "}"
     | RecTy = "{" indent(line fields(tight "," line)) line tail "}"
     -- `let`: each binding's value a step in after its `=`, and its `in`
@@ -96,6 +106,7 @@ use Std.Maybe.Maybe.*
     -- `handle`: its clauses after `with`, on its line if they fit, and a line
     -- each, a step in, if not
     | HandleE = "handle" expr "with" "{" indent(line arms(tight "," line)) line "}"
+    | HArm = op param resume "->" indent(line body)
     -- a lambda's body after its arrow, or a step in under it
     | LamE = "\\" tight params "->" indent(line body)
     -- `match`: an arm to a line under it, each arm's body four in after
@@ -106,7 +117,41 @@ use Std.Maybe.Maybe.*
 }
 
 -- `text` set out at `width` columns, as `meadow fmt --width width` sets it
--- out: 0 only indents.
+-- out: 0 only indents, and so does a text whose brackets do not match or
+-- that the lexer finds wrong -- a string that does not end -- which has no
+-- shape to print by.
 @pub fun setOut (width : Int) (text : String) : Maybe String =
   match parseSurface text with
-  | (g, _) -> Just (formatStyleWithin width g)
+  | (g, _) -> Just (formatStyleWithin (if printable text then width else 0) g)
+
+fun printable (text : String) : Bool =
+  let l = lex text in
+  V.isEmpty l.problems and matched l.tokens
+
+-- Whether every bracket closes, and closes the one it should.
+fun matched (tokens : [Lexed]) : Bool =
+  let shut =
+    V.foldl
+      (\(open : Maybe [Int]) (l : Lexed) ->
+        match open with
+        | None -> None
+        | Just stack ->
+            match l.token with
+            | LParen -> Just (V.pushBack stack 0)
+            | LBrace -> Just (V.pushBack stack 1)
+            | LBrack -> Just (V.pushBack stack 2)
+            | RParen -> closing stack 0
+            | RBrace -> closing stack 1
+            | RBrack -> closing stack 2
+            | _ -> open)
+      (Just [])
+      tokens
+  in match shut with
+     | Just stack -> V.isEmpty stack
+     | None -> False
+
+-- Brackets are kept by kind: 0 for `(`, 1 for `{`, 2 for `[`.
+fun closing (stack : [Int]) (kind : Int) : Maybe [Int] =
+  match V.last stack with
+  | Just top if top == kind -> Just (V.popBack stack)
+  | _ -> None

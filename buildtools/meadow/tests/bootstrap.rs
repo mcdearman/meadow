@@ -1131,14 +1131,31 @@ fn every_source_is_set_out_as_meadow_fmt_sets_it_out() {
             width.to_string(),
         ];
         let theirs = per_file_with(&args, &files);
+        // Worse than a layout that differs: text that is not the file's.
+        // Formatting changes the space between tokens and nothing else.
+        let unlike: Vec<String> = theirs
+            .iter()
+            .filter(|(p, ours)| {
+                let bare = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+                bare(ours) != bare(&std::fs::read_to_string(p).unwrap_or_default())
+            })
+            .map(|(p, _)| p.display().to_string())
+            .collect();
         let bad = differences(&theirs, |p| {
             set_out(&std::fs::read_to_string(p).unwrap_or_default(), width)
         });
         eprintln!(
-            "at {width} columns, {} of {} files are set out alike",
+            "at {width} columns, {} of {} files are set out alike; {} lose or gain text",
             files.len() - bad.len(),
-            files.len()
+            files.len(),
+            unlike.len()
         );
+        if !unlike.is_empty() {
+            failed.push(format!(
+                "at {width} columns, these change more than the space between tokens: {}",
+                unlike.join(", ")
+            ));
+        }
         if !bad.is_empty() {
             failed.push(format!(
                 "at {width} columns, {} files differ:\n\n{}",

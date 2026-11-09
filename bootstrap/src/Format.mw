@@ -39,7 +39,8 @@ use MeadowBoot.Lex.Token.*
     | Clause = aswritten "|" name params "=" indent(line body)
     -- a list, a tuple, a record or an array on one line if it fits, and an
     -- item a line, a step in, with its comma, if not
-    | BrackE = "[" indent(cut body) cut "]"
+    | BrackE =
+        when + "," ";" body("[" indent(cut body) cut "]")("[" tight indent 1(body) tight "]")
     | BrackBody = nogroup first tail
     | VecTail = nogroup when 7+ items(filled 4 items)(items)
     | ListTail = nogroup items
@@ -70,7 +71,7 @@ use MeadowBoot.Lex.Token.*
     -- an application: what is applied, then each argument a line a step in
     -- where they do not fit on one
     | Base =
-        when HandleE(head args(line))(head
+        when HandleE(head args(space))(head
         indent(line hug LamE LetE IfE MatchE HandleE BraceE Paren.LamE Paren+ BrackE.LamE BrackE+ "," ";"(args(line))))
     -- a chain of `or`, `and` or `|>` broken before each, a step in
     | PipeL = first indent(pipes)
@@ -104,10 +105,17 @@ use MeadowBoot.Lex.Token.*
     | EffectAlias = "=" broken row
     -- a `data`'s variants on its line while that is short, and each after
     -- `=` or `|` on a line of its own, a step in, if not
-    -- a macro's body: its lines as they were written, a step in, and its
-    -- closing bracket back out (what meadow fmt does with each entry is
-    -- still to come: see what Lingua is asked)
-    | BraceGroup = "{" indent(aswritten trees(aswritten)) aswritten "}"
+    -- a macro's body: an entry a line, a step in, each laid out as a chain of
+    -- operators; `|` entries under a heading a step further; and the
+    -- closing bracket back out. A brace with commas in a body is a list.
+    | BraceGroup =
+        "{"
+        entries own MacCall 4(
+          "|"; "=" ":=" "<-" trailing; ":"; "->" "=>" trailing; "!";
+          "|>" "<|" "$" ">>=" ">>"; "or" "||"; "and" "&&";
+          "==" "!=" "/=" "<" ">" "<=" ">="; other; "+" "-"; "*" "/" "%"
+        )(when 0 trees(trees)(indent(line trees) line))
+        "}"
     -- a string's holes are never cut
     | InterpE = "interp_start" flat(first mids) "interp_end"
     -- `use`: what it brings in after its path, hugging its line where they

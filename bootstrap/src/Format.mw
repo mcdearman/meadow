@@ -214,6 +214,8 @@ use MeadowBoot.Lex.Token.*
     -- on it, and three or more are a line each
     | MatchE = group 60(breaks 3 arms "match" scrutinee "with" arms)
     | Arm = line "|" pat guard "->" group(indent 4(line body))
+    -- a guard broken at its operators four in from the arm's `|`
+    | Guard = "if" indent 2(cond)
 }
 
 -- `text` set out at `width` columns, as `meadow fmt --width width` sets it

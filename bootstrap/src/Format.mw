@@ -60,7 +60,7 @@ use MeadowBoot.Lex.Token.*
     | CommaItem = nogroup tight "," line expr
     | SemiItem = nogroup tight ";" line expr
     | ArrE =
-        when 1 items("#" tight "[" tight indent 2(items) tight "]")(
+        when 1 items("#" tight "[" tight indent 1(items) tight "]")(
           "#" tight "["
           when 7+ items(indent(cut items(tight "," fill 3 as InterpE)))(indent(cut items(tight "," line)))
           cut "]"

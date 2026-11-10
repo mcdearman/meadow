@@ -182,6 +182,11 @@ use MeadowBoot.Lex.Token.*
         when 0 labels("{" labels tail "}")("{" indent(line labels(tight "," line)) line tail "}")
     | RecTy =
         when 0 fields("{" fields tail "}")("{" indent(line fields(tight "," line)) line tail "}")
+    -- a field's type after its name, or on a line of its own a step in, and
+    -- broken after each `->` where that does not fit
+    | FieldTy =
+        attrs name
+        group(indent(line ":" group(chain("->" "=>" trailing; "!")(ty) through(Type Arrow EffAnnot))))
     -- `let`: each binding's value a step in after its `=`, and its `in`
     -- after the value, breaking together; the body after `in`. One step and
     -- its body are one line only while that is short, and two steps or more

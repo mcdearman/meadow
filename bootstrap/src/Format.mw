@@ -160,6 +160,58 @@ use MeadowBoot.Lex.Token.*
           )
         )
         "}"
+    -- a parenthesis or a square bracket in a macro's body: what it holds
+    -- touching it, split by the same table where it does not fit. A list,
+    -- with commas, breaks after its bracket and is a step in; anything else
+    -- keeps its first part against the bracket and is a column in.
+    | ParenGroup =
+        "("
+        when + "," ";" trees(
+          indent(
+            cut
+            chain(
+              "," ";" sep 7 3; "|"; "=" ":=" "<-" trailing; ":"; "->" "=>" trailing; "!";
+              "|>" "<|" "$" ">>=" ">>"; "or" "||"; "and" "&&";
+              "==" "!=" "/=" "<" ">" "<=" ">="; other; "+" "-"; "*" "/" "%"
+            )(trees)
+          )
+          cut
+        )(
+          tight
+          indent 1(
+            chain(
+              "|"; "=" ":=" "<-" trailing; ":"; "->" "=>" trailing; "!";
+              "|>" "<|" "$" ">>=" ">>"; "or" "||"; "and" "&&";
+              "==" "!=" "/=" "<" ">" "<=" ">="; other; "+" "-"; "*" "/" "%"
+            )(trees)
+          )
+          tight
+        )
+        ")"
+    | BrackGroup =
+        "["
+        when + "," ";" trees(
+          indent(
+            cut
+            chain(
+              "," ";" sep 7 3; "|"; "=" ":=" "<-" trailing; ":"; "->" "=>" trailing; "!";
+              "|>" "<|" "$" ">>=" ">>"; "or" "||"; "and" "&&";
+              "==" "!=" "/=" "<" ">" "<=" ">="; other; "+" "-"; "*" "/" "%"
+            )(trees)
+          )
+          cut
+        )(
+          tight
+          indent 1(
+            chain(
+              "|"; "=" ":=" "<-" trailing; ":"; "->" "=>" trailing; "!";
+              "|>" "<|" "$" ">>=" ">>"; "or" "||"; "and" "&&";
+              "==" "!=" "/=" "<" ">" "<=" ">="; other; "+" "-"; "*" "/" "%"
+            )(trees)
+          )
+          tight
+        )
+        "]"
     -- a string's holes are never cut
     | InterpE = "interp_start" flat(first mids) "interp_end"
     -- `use`: what it brings in after its path, hugging its line where they

@@ -69,12 +69,16 @@ use MeadowBoot.Lex.Token.*
     -- them is a column in from the bracket; a tuple is a list like the rest
     -- with commas
     | Paren =
-        when 1 elems("(" tight when LamE(elems)(indent 1(when LetE(wide elems)(elems))) annot tight ")")(
-          "(" indent(cut elems(tight "," line)) annot cut ")"
+        when 0 elems("(" tight elems annot tight ")")(
+          when 1 elems("(" tight when LamE(elems)(indent 1(when LetE(wide elems)(elems))) annot tight ")")(
+            "(" indent(cut elems(tight "," line)) annot cut ")"
+          )
         )
     | PatParen =
-        when 1 elems("(" tight indent 1(elems annot) tight ")")(
-          "(" indent(cut elems(tight "," line)) annot cut ")"
+        when 0 elems("(" tight elems annot tight ")")(
+          when 1 elems("(" tight indent 1(elems annot) tight ")")(
+            "(" indent(cut elems(tight "," line)) annot cut ")"
+          )
         )
     -- a type in brackets on the line of what it is the type of, or broken
     -- before its `:` two in from what it is the type of

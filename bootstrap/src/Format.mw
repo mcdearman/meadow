@@ -54,7 +54,7 @@ use MeadowBoot.Lex.Token.*
     | BrackE =
         when + "," ";" body("[" indent(cut body) cut "]")("[" tight when Paren BrackE BraceE LamE(body)(indent 1(body)) tight "]")
     | BrackBody = nogroup first tail
-    | VecTail = nogroup when 7+ items(filled 4 items as InterpE)(items)
+    | VecTail = nogroup when 6+ items(filled 4 items as InterpE)(items)
     | ListTail = nogroup items
     | CommaItem = nogroup tight "," line expr
     | SemiItem = nogroup tight ";" line expr
@@ -234,9 +234,14 @@ use MeadowBoot.Lex.Token.*
         Just (LinguaF.layoutUnchecked (LinguaF.within linguaStyle_style width) g)
       else Just (formatStyleWithin 0 g)
 
+-- A text is printed unless the lexer made an error token of something in it
+-- -- a string that never closes, a character it does not know -- or its
+-- brackets do not match. A bad escape is a problem, but the string it is in
+-- is still a string.
 fun printable (text : String) : Bool =
   let l = lex text in
-  V.isEmpty l.problems and matched l.tokens
+  let erring = \(t : Lexed) -> match t.token with | Error -> True | _ -> False in
+  not (V.any erring l.tokens) and matched l.tokens
 
 -- Whether every bracket closes, and closes the one it should.
 fun matched (tokens : [Lexed]) : Bool =

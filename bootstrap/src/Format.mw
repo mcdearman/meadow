@@ -73,9 +73,12 @@ use MeadowBoot.Lex.Token.*
           "(" indent(cut elems(tight "," line)) annot cut ")"
         )
     | PatParen =
-        when 1 elems("(" tight indent 1(elems) annot tight ")")(
+        when 1 elems("(" tight indent 1(elems annot) tight ")")(
           "(" indent(cut elems(tight "," line)) annot cut ")"
         )
+    -- a type in brackets on the line of what it is the type of, or broken
+    -- before its `:` two in from what it is the type of
+    | ParenAnnot = nogroup indent 2(line ":" ty)
     -- many short things are run on, as many to a line as fit
     | UseNames =
         "("

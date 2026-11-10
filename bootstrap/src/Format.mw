@@ -110,6 +110,9 @@ use MeadowBoot.Lex.Token.*
           )
           line "}"
         )
+    -- among many fields, where they are not run on, each is as the chain
+    -- would set it: its value a step in after its `=` if not on its line
+    | FieldValue = "=" indent(line expr)
     -- a `trait`'s or an `impl`'s members a line each, a step in; `{}` when
     -- there are none
     | TraitDecl = "trait" name params supers "{" indent(newline items(newline)) cut "}"

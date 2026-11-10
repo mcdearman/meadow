@@ -166,6 +166,40 @@ What is compared is each top-level binding's scheme, `from to name : scheme`,
 as `meadow build --types` writes it: quantifiers lettered by kind, `where` in
 front, an effect variable said once left out.
 
+## The language server
+
+The tools built on the Rust front end go with it, so `meadow lsp` is
+MeadowBoot's too: `src/Lsp.mw`, a server declared with Lingua's `lsp!`. What
+an editor shows should not change when the compiler behind it does, so the
+server answers what the Rust one (`buildtools/meadow-lsp`) answers, in the
+same shapes, and is held to it by a differential like every pass.
+
+Lingua speaks the protocol; every request is one of the language's own
+(`requests`), written in the Rust server's shape, and what the server says it
+can do is the Rust server's word for word (`capabilities`). A document is
+read as part of its package, as the Rust server reads it: when one is opened,
+the package is built -- by another run of this program, `units`, so that
+nothing the build prints reaches the editor -- and what each unit was
+compiled from is read back. The package is then studied (`Compiler.studyUnit`)
+with the open documents' texts standing for their files: renamed, its types
+inferred, and each document's names, types and macro calls read off that.
+A document in no package is studied as a package of its own, as the Rust
+server analyses one alone. Formatting is `meadow fmt`'s until MeadowBoot's
+formatter is ready.
+
+`buildtools/meadow/tests/lsp_differential.rs` starts both servers and sends
+them the same session: every file of a package opened, then hover, go to
+definition and prepare rename at every name, a rename of each name, semantic
+tokens, inlay hints, code lenses, formatting, completion after each `|>` and
+`.` and inside names, `meadow/ir`, workspace symbols, an edit and its undoing,
+and a close. It reports agreement by kind of request, and is ignored until
+the two agree. Where they cannot yet, the reason is one of three: MeadowBoot
+has not ported it (workspace symbols, `meadow/ir`); Lingua's `lsp!` cannot say
+it (a refusal as an error, diagnostics without `relatedInformation`,
+`initialize` without `positionEncoding` and `serverInfo`, notifications other
+than opening, changing and closing, a close that forgets the document); or
+the two compilers' answers differ, which is what the test is for.
+
 ## Running
 
 ```sh
@@ -185,6 +219,66 @@ MEADOWBOOT_MEADOW=target/release/meadow cargo test -p meadow --test bootstrap
 
 `MEADOWBOOT_MEADOW` names the `meadow` that builds and runs MeadowBoot; the
 debug one the test is built with works too, slowly.
+
+## The back end, in the same process
+
+What MeadowBoot does not do itself -- building its Cut into a program, and
+the commands it has no code for yet -- is the Rust `meadow`'s. It loads that
+as a library, `meadow-host` (`buildtools/meadow-host`: `meadow_host.dll`,
+`libmeadow_host.so`, `libmeadow_host.dylib`), and calls its command line
+through `Std.Ffi`, so that MeadowBoot can be the program `meadow` runs with no
+second compiler beside it. It looks for the library where `MEADOW_HOST`
+says, then beside itself, as a release's archive has it. `MEADOW` naming a
+`meadow` program asks for that program instead, run as a process of its own,
+and so does a missing library.
+
+`Std.Ffi` is unstable, so a stable `meadow` builds MeadowBoot only with
+`MEADOW_BOOTSTRAP=1`, which lets it take what a nightly takes, as
+`RUSTC_BOOTSTRAP` does rustc. A build from a checkout, or a nightly, needs
+nothing.
+
+## The prompt
+
+`meadow` with no command is the prompt, and MeadowBoot's is its own
+(`src/Repl.mw`), declared with Lingua's `repl!`. Retiring the Rust front end
+means every tool built on it has to be written again over MeadowBoot's
+passes, and a tool declared in Lingua is one whose line editing, history,
+colour, completion and `:` commands come from the same place as every other
+Lingua language's: what is left to write is what is Meadow's own.
+
+It answers what `meadow repl` answers, line for line. Each entry is a unit
+of its own, named `repl:N` as the Rust prompt names them, compiled against
+the standard library and every entry before it (`Compiler.enteredUnit`).
+What those define is in scope bare, the newest of a name over an older one
+(`Scopes.isEntry`), so a name defined again is a new definition and what was
+compiled against the old one goes on using it. An expression is the entry
+`def it = …`. The `use`s typed so far are written ahead of each entry, so a
+qualifier lasts for the session. When an entry is finished is the Rust
+prompt's rule, ported (`needsContinuation`): `repl!` reads another line while
+every error its `errors` reports is at the end, and the prompt reports one
+there exactly when the Rust prompt would read on.
+
+An entry is run by MeadowBoot's CEK machine: the standard library's core,
+each entry's and its own, linked into one program (`Core.linkedUnits`), and
+the last value it defines asked for. The standard library is built once, in
+`meadowboot-repl` in the scratch directory, by another run of MeadowBoot, so
+that nothing a build prints reaches the prompt. `:tour` takes the Rust
+prompt's tour, which `src/Tour.mw` is written out from (see its header).
+
+What it does not do yet: `:ir` shows none of the compiler's IRs; the CEK
+machine has no threads, and computes far more slowly than the JIT the Rust
+prompt runs on, so `fib 30` takes minutes rather than milliseconds; and Tab
+completes from the session's names, not from the compiler's scope at the
+cursor.
+
+`buildtools/meadow/tests/repl_differential.rs` types the same sessions into
+both prompts and compares what they print, entry by entry, and reports how
+far they agree by kind of entry. Its doc comment has the numbers.
+
+```sh
+MEADOWBOOT_EXE=bootstrap/target/release/native/silo/MeadowBoot.exe \
+  cargo test --release -p meadow --test repl_differential -- --ignored
+```
 
 ## What the Rust compiler learned
 

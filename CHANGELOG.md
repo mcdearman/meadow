@@ -55,9 +55,54 @@ last release is under _Unreleased_.
   (3d2afe126)`). A dependency held back by a newer release that breaks its
   `version` is named, with that release. It used to say every dependency was
   current, as if there were nothing newer.
+- `end` is no longer reserved and may be a name: a function, a parameter, a
+  local, a field or a pattern variable may be called `end`. It was a keyword
+  that no form used, so writing it anywhere was a syntax error. The language
+  server, the REPL and the VS Code grammar no longer colour it as a keyword.
 
 ### Added
 
+- MeadowBoot has a prompt of its own: `meadowboot` with no command, as
+  `meadow` with none, is now MeadowBoot's REPL (`bootstrap/src/Repl.mw`),
+  declared with Lingua's `repl!` rather than handed to the Rust `meadow`. It
+  is a step in retiring the Rust front end: each tool is written again over
+  MeadowBoot's passes, in Lingua, and checked against the Rust one. Each entry
+  is compiled by MeadowBoot as a unit of its own after the ones before it, as
+  the Rust prompt compiles them, and run on MeadowBoot's CEK machine; the
+  banner, an entry's type and value, its errors, when an entry of several
+  lines is finished, and the `:` commands are the Rust prompt's.
+  `buildtools/meadow/tests/repl_differential.rs` types the same sessions into
+  both and reports how far they agree, by kind of entry; `:ir` is not
+  MeadowBoot's yet, and neither are threads on its CEK machine. Along the
+  way MeadowBoot came to agree with the Rust compiler in more places: its CEK
+  machine prints a `Vector` as its elements, `[1, 2, 3]`, and writes and
+  reads for a `Console` operation nothing handles; a name nothing binds has
+  the error's type, so what is wrong with it is said once; and a name
+  written through a qualifier nothing names is refused, as `module `Nope`
+  is not in scope here`.
+- MeadowBoot has a language server of its own: `lsp` in MeadowBoot
+  (`bootstrap/src/Lsp.mw`), declared with Lingua's `lsp!`, answers hover, go
+  to definition, completion, inlay hints, code lenses, semantic tokens,
+  prepare rename and rename, formatting and diagnostics in the shapes
+  `meadow lsp` answers them, reading each document as part of its package as
+  MeadowBoot compiles it. A differential test,
+  `buildtools/meadow/tests/lsp_differential.rs`, sends both servers the same
+  session and says by kind of request how far they agree; it is ignored until
+  they do. Workspace symbols and `meadow/ir` are not answered yet, and
+  `lsp --check` is still `meadow`'s.
+- A Silo program that runs out of stack on Windows says so: how deep it got,
+  in a stack of what size -- the main thread's gigabyte, or a green thread's
+  or a handler's 256 MiB -- and where in the executable. It used to end with
+  status `0xC00000FD` and not a word, since Rust's report of an overflow
+  comes with a Rust `main` and a Silo program's is C. With
+  `MEADOW_SILO_OVERFLOW_TRACE` set it goes on with the words on the stack
+  that point into the executable, and reports an access violation the same
+  way; `scripts/silo-map-names.py` names them from the linker's map
+  (`docs/RUNTIME.md`, "A native program that dies on Windows").
+- The MeadowBoot workflow builds MeadowBoot with itself on each of its five
+  targets, after the archive is kept: MeadowBoot compiled by itself must
+  compile `bootstrap/` to the very Cut it was made from, and then run a
+  program and build a library (`scripts/meadowboot-selfbuild.sh`).
 - `meadow new MyApp` makes a package in a new directory, as `cargo new` does:
   named after the directory (`my-app` makes `MyApp`), and a git repository
   of its own unless it is inside one already or joins a workspace.
@@ -66,6 +111,17 @@ last release is under _Unreleased_.
   it, where, and whether it gets a repository, and shows what it will make
   before it makes it. `meadow init --lib` makes a library too: a
   `src/Lib.mw` with a function and a test of it.
+- MeadowBoot runs the Rust back end in its own process: `meadow-host`, the
+  `meadow` command line built as a library, is loaded through `Std.Ffi` and
+  called for what MeadowBoot does not do itself -- building and running its
+  Cut, and the commands it has no code for yet. It used to start the Rust
+  `meadow` as a second program for each, so a MeadowBoot could not be
+  `meadow` without one beside it. MeadowBoot's archives carry the library,
+  and `MEADOW_HOST` names another. `MEADOW_BOOTSTRAP=1` lets a stable
+  `meadow` take unstable features, as `RUSTC_BOOTSTRAP` does rustc, for
+  building MeadowBoot, which uses `Std.Ffi` to do this. MeadowBoot reads a
+  module's own attributes, `@!feature(ffi)`, as the Rust compiler does; it
+  could not parse a file that began with one.
 - `meadow update --breaking` moves a dependency past a release that breaks
   the `version` it asks for: the `version` in `Meadow.toml` is raised to the
   newest release, and the lockfile follows. With `--dry-run` it says what it
@@ -223,6 +279,22 @@ last release is under _Unreleased_.
 
 ### Fixed
 
+- `meadow fmt` no longer folds a `macro` into the declaration above it or
+  breaks its rules a word to a line. A `macro` that did not start at the
+  margin was read as more of what came before -- `Std.Cmp`'s two ran on
+  from `isEqualOrdering`'s last arm -- and every `macro`'s templates, which
+  hold declarations as often as an expression, were laid out as one
+  expression. A `macro` is now always kept as it is written, as a
+  declaration under `@fmt(skip)` is, and `Std.Cmp`'s and `Std.Ops`'s are
+  back as they were written.
+- `meadow fmt` lays out a function defined by clauses as one line where it
+  fits, and otherwise with each clause on a line of its own, a step in,
+  under its signature or its first clause. It used to read a clause's `|`
+  as an operator after the signature, so a long one broke inside a clause
+  and left its body to the left of its `|`.
+- `meadow fmt` leaves a comment on its own line before a bracketed argument
+  where it is. It put the bracket at the end of the line of what it is
+  applied to, and the comment with it, so that it read as about that.
 - MeadowBoot could not build Lingua: a value a package exports again from
   one of its own dependencies, as Doodle exports Bloom's styles, reached the
   packages after it with no type, so every use of it there shared one, and a
@@ -230,6 +302,14 @@ last release is under _Unreleased_.
   one. Lingua's finder came out performing `Console`, which its pure tests
   were then refused for. Such an export now has the type its own package
   gave it. MeadowBoot is built with Lingua and Cut at their current `master`.
+- Glade compiles MeadowBoot's own Cut. It used to refuse it with "no run of
+  64 free registers": an array literal of tuples, each made where the array
+  is from values computed before it, left a value in every third register, so
+  the array had no run of free registers to be read from although most of the
+  file was free. Where an instruction wants a run of registers -- an array, a
+  record, a constructor's fields in a match -- the values in the way are now
+  moved aside first, and a call through an object that finds no run for its
+  arguments puts them at the bottom of the file, as a jump does.
 - A Cut program that both handles an operation and exports a definition to C
   was lowered with its `perform`s jumping to the wrong definition: the
   search they share was numbered as if there were no exports.
@@ -241,6 +321,13 @@ last release is under _Unreleased_.
   is handed to the search instead, and stays a frame. And a clause that
   resumes as its last act left a frame of the runtime's on the handler's stack
   for every operation: its handler now resumes the continuation itself.
+  MeadowBoot compiled by itself was such a program, twice over. On Windows
+  it overflowed a handler's 256 MiB segment compiling its own sources, with
+  one of those frames for each operation resumed. And compiling the
+  standard library and a small program, about one run in fifteen it crashed
+  or said every thread was waiting (on Linux it hung instead): the same
+  stage 2, built with the lowering of Cut's `perform` alone fixed, or with
+  trial deletion in place of concurrent tracing, failed no run in a hundred.
 - `Std.Json` read an integer too long for an `Int` as whatever it wrapped round
   to. It now reads as the nearest `Float`, the one number that is close.
 - MeadowBoot compiled a float literal of more than about 18 digits to the

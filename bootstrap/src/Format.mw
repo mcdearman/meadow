@@ -41,7 +41,12 @@ use MeadowBoot.Lex.Token.*
     | FunItem =
         group(group("fun" name group(indent 4(line params(line))) indent 4(annot)) body) clauses
     | DefItem = group(group("def" pat indent 4(annot)) body) clauses
-    | Annot = nogroup line ":" ty implies eff
+    -- a type after its `:` on its line if it fits, and broken after each
+    -- `->` and `=>`, four in, if not
+    | Annot =
+        nogroup
+        line ":"
+        group(indent 2(chain("->" "=>" trailing; "!")(ty implies eff) through(Type Arrow Implies EffAnnot)))
     | Body = nogroup "=" indent(line expr)
     | Clause = nogroup indent(line "|" group(name params "=" indent(line body)))
     -- a list, a tuple, a record or an array on one line if it fits, and an

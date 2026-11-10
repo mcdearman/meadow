@@ -28,8 +28,9 @@ use MeadowBoot.Lex.Token.*
   skip "macro"
   -- a macro body's entry that reads as Meadow is laid out as Meadow
   reparse "|" parseSurfaceArm else parseSurfaceExpr
-    -- a declaration to a line, at the margin
-    | File = decls(newline)
+    -- a declaration to a line, at the margin, after the module's own
+    -- attributes, an attribute a line
+    | File = when 0 inner(inner decls(newline))(inner(newline) aswritten decls(newline))
     -- an attribute on a line of its own, or beside what it is on, as it was
     -- written
     | Decl = attrs(aswritten) aswritten item

@@ -46,7 +46,7 @@ use MeadowBoot.Lex.Token.*
     | Annot =
         nogroup
         line ":"
-        group(indent 2(chain("->" "=>" trailing; "!")(ty implies eff) through(Type Arrow Implies EffAnnot)))
+        group(chain 4("->" "=>" trailing; "!")(ty implies eff) through(Type Arrow Implies EffAnnot))
     | Body = nogroup "=" indent(line expr)
     | Clause = nogroup indent(line "|" group(name params "=" indent(line body)))
     -- a list, a tuple, a record or an array on one line if it fits, and an

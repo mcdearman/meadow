@@ -143,7 +143,7 @@ use MeadowBoot.Lex.Token.*
             indent(
               line
               chain(
-                "," ";" sep; "|"; "=" ":=" "<-" trailing; ":"; "->" "=>" trailing; "!";
+                "," ";" sep 7 3; "|"; "=" ":=" "<-" trailing; ":"; "->" "=>" trailing; "!";
                 "|>" "<|" "$" ">>=" ">>"; "or" "||"; "and" "&&";
                 "==" "!=" "/=" "<" ">" "<=" ">="; other; "+" "-"; "*" "/" "%"
               )(trees)

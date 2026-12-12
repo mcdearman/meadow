@@ -786,6 +786,11 @@ last release is under _Unreleased_.
 
 ### Fixed
 
+- `Std.Terminal` drives a Windows console. `enterRaw` answered `False` there,
+  so a prompt made with `LineEditor` or `repl!` read whole lines: no cursor
+  keys, no history, no colours as one types, no Tab, and text a command put on
+  the line (`Reply.Edit`) was never shown. Keys, pastes, the size and a change
+  of it are now what they are on Unix, on every runtime.
 - `meadowup` no longer takes a tool it has just put in place for one that
   will not run when Linux says the file is busy (`ETXTBSY`). A process
   forked elsewhere in meadowup can hold the handle that wrote the file

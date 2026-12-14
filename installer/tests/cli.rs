@@ -664,11 +664,19 @@ fn init_with(args: &[&str], meadowup: Fake) -> Result<Vec<String>, String> {
     let help = match meadowup {
         Fake::KnowsBundle => "  install bundle",
         Fake::FromBefore => "  install      put the latest Meadow on this machine",
-        Fake::Broken => "",
+        Fake::Broken | Fake::ForNewerGlibc => "",
     };
     let meadowup = match meadowup {
         // An error page saved in its place: no program at all.
         Fake::Broken => "<html>rate limited</html>\n".to_string(),
+        // What the loader says, and exits with, in the program's place.
+        Fake::ForNewerGlibc => [
+            "#!/bin/sh",
+            "echo \"$0: libc.so.6: version \\`GLIBC_2.99' not found (required by $0)\" >&2",
+            "exit 1",
+            "",
+        ]
+        .join("\n"),
         _ => [
             "#!/bin/sh".to_string(),
             format!("if [ \"$1\" = help ]; then echo '{help}'; exit 0; fi"),
@@ -734,6 +742,8 @@ enum Fake {
     FromBefore,
     /// Not a program that runs.
     Broken,
+    /// Linked with a glibc newer than this machine's.
+    ForNewerGlibc,
 }
 
 #[cfg(unix)]
@@ -773,6 +783,15 @@ fn the_init_script_says_when_the_meadowup_it_downloaded_does_not_run() {
         assert!(said.contains("does not run here"), "{said}");
         assert!(!said.contains("0.5.0 or later"), "{said}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_init_script_says_when_the_machines_glibc_is_too_old() {
+    let said = init_with(&[], Fake::ForNewerGlibc).unwrap_err();
+    assert!(said.contains("needs a newer glibc"), "{said}");
+    assert!(said.contains("`GLIBC_2.99' not found"), "{said}");
+    assert!(!said.contains("cut short"), "{said}");
 }
 
 #[cfg(unix)]

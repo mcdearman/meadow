@@ -64,10 +64,17 @@ main() {
        scripts/install.sh from it."
     chmod 755 "$tmp/meadowup"
 
-    # One that does not run at all -- cut short, built for another machine,
-    # or in a temporary directory that may not run programs -- is said to be
-    # that, before anything is asked of it.
-    if ! "$tmp/meadowup" --version >/dev/null 2>&1; then
+    # One that does not run at all -- built for a newer glibc, cut short,
+    # built for another machine, or in a temporary directory that may not run
+    # programs -- is said to be that, before anything is asked of it.
+    if ! said="$("$tmp/meadowup" --version 2>&1)"; then
+        case "$said" in
+            *GLIBC_*) err "this release needs a newer glibc, the system's C library, than
+       this machine has, $(getconf GNU_LIBC_VERSION 2>/dev/null || echo "which is not known"):
+       $said
+       Update the system, or build from source: clone the repository and run
+       scripts/install.sh from it." ;;
+        esac
         err "the meadowup downloaded for $target does not run here.
        The download may be cut short or for another machine, or $tmp
        may be where programs are not allowed to run (mounted noexec):

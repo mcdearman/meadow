@@ -786,6 +786,15 @@ last release is under _Unreleased_.
 
 ### Fixed
 
+- The Linux builds run on glibc 2.35 and later, so on Ubuntu 22.04 and
+  Debian 12. They were linked on a newer system and asked for glibc 2.39. On
+  x86-64 `meadow` stopped with "version `GLIBC_2.39' not found", after
+  `meadowup` had installed it without complaint, and on arm64 `meadowup` did
+  too. Releases are now built against 2.35, and a build that asks for a newer
+  one fails rather than being published. `meadowup-init.sh` says so when a
+  machine's glibc is older than the release needs, where it used to guess at
+  a download cut short.
+
 - `meadowup` no longer takes a tool it has just put in place for one that
   will not run when Linux says the file is busy (`ETXTBSY`). A process
   forked elsewhere in meadowup can hold the handle that wrote the file

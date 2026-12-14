@@ -1336,9 +1336,9 @@ outside the process may look -- a container allows neither `perf` nor
 ### A native program that dies on Windows
 
 A Silo program that runs out of stack on Windows says so, how deep it got
-and in a stack of what size -- which tells the main thread's gigabyte from a
-green thread's 256 MiB (a handler's segment is as large as its thread's
-stack) -- and where in the executable it was:
+and in a stack of what size -- a gigabyte for the main thread and the first
+few handlers' segments on it, 256 MiB for a green thread and any other segment
+-- and where in the executable it was:
 
 ```text
 silo: the program overflowed its stack: 255 MiB deep in a stack of 256 MiB, at offset 0x445226c in the executable

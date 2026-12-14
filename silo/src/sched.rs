@@ -746,7 +746,7 @@ pub fn main(entry: impl FnOnce() -> Word + 'static) -> (Box<Ctx>, Word) {
     let mut w = world();
     w.tasks.push(Task::default());
     let mut ctx = Ctx::new(0);
-    ctx.segment = MAIN;
+    ctx.large_left = segments::LARGE;
     w.ready.push_back(Box::new(Green { ctx, co }));
     start_workers(&mut w);
     // This thread waits rather than running threads itself: whichever worker

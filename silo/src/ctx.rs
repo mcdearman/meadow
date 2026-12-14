@@ -127,11 +127,6 @@ pub struct Ctx {
     /// reserves memory and sets guard pages, which a program full of
     /// handlers would otherwise do at every `handle`.
     pub(crate) stacks: Vec<corosensei::stack::DefaultStack>,
-    /// How large a stack a `handle` on this thread runs its body on: as
-    /// large as the thread's own, `main`'s gigabyte or another thread's
-    /// 256 MiB, so that recursion goes as deep inside a handler as outside
-    /// one. Every stack in `stacks` is of this size.
-    pub(crate) segment: usize,
     /// Where a call puts the arguments that do not fit in registers.
     /// As many words as the emitted module's widest call needs:
     /// `meadow_spill_words`. Never resized: `spill_at` is its address.
@@ -156,6 +151,10 @@ pub struct Ctx {
     /// Whose the sockets this thread opens are (`meadow_rt::net::owning`):
     /// closed when it ends.
     pub owner: u64,
+    /// `stacks`, for those of `main`'s size: see `segments::LARGE`.
+    pub(crate) large_stacks: Vec<corosensei::stack::DefaultStack>,
+    /// How many more of those this thread may make: none but on `main`.
+    pub(crate) large_left: usize,
 }
 
 // Safety: a context is used by one OS thread at a time -- the one running its
@@ -184,7 +183,6 @@ impl Ctx {
             request: None,
             wake: Wake::Nothing,
             stacks: Vec::new(),
-            segment: crate::sched::THREAD,
             // Safety: a constant the emitted module defines.
             spill: vec![0; unsafe { meadow_spill_words }.max(0) as usize],
             tid,
@@ -194,6 +192,8 @@ impl Ctx {
             next_exit: 0,
             ending: None,
             owner: meadow_rt::net::new_owner(),
+            large_stacks: Vec::new(),
+            large_left: 0,
         });
         c.spill_at = c.spill.as_mut_ptr();
         c

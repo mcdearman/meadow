@@ -996,37 +996,38 @@ fn a_handler_in_a_loop_runs_as_long_as_the_loop_on_silo() {
 /// The body of a `handle` runs on a stack segment of its own, which on Silo
 /// was 256 MiB wherever it was -- a quarter of `main`'s gigabyte. So the same
 /// non-tail recursion that ran unhandled overflowed once a handler was
-/// wrapped around it, as one is around an entry that answers `exit`. A
-/// segment is as large as its thread's stack now: these recurse about twice
-/// as deep as a 256 MiB segment holds, under a handler whose clause is more
-/// than `k e`, with `main` on the OS thread and, once the program spawns, on
-/// the scheduler's.
+/// wrapped around it, as one is around an entry that answers `exit`. The
+/// first eight on `main` are as large as its own stack now: these recurse
+/// about twice as deep as a 256 MiB segment holds, under handlers whose
+/// clause is more than `k e`, with `main` on the OS thread and, once the
+/// program spawns, on the scheduler's.
 #[test]
 fn recursion_under_a_handler_goes_as_deep_as_without_one_on_silo() {
     let dir = scratch("handled-depth");
-    let body = |n: u64| {
-        format!(
-            "effect Ask {{\n  ask : () -> Int,\n}}\n\n\
-             fun sumTo (n : Int) : Int = if n == 0 then 0 else n + sumTo (n - 1)\n\n\
-             fun deep () = handle sumTo {n} + ask () with {{ ask u k -> k 0 + 0, }}\n\n"
-        )
-    };
-    for (name, uses, depth, main) in [
-        (
-            "handled",
-            "",
-            8_000_000u64,
-            "fun main () = println (show (deep ()))\n",
-        ),
-        (
-            "spawns",
-            "use Std.Thread as Thread\n\n",
-            5_000_000,
-            "fun main () =\n  let t = Thread.spawn (\\() -> 0) in\n  \
-             println (show (Thread.await t + deep ()))\n",
-        ),
+    let spawns = "let t = Thread.spawn (\\() -> 0) in Thread.await t + ";
+    for (name, handlers, depth, first) in [
+        ("handled", 1, 8_000_000u64, ""),
+        ("nested", 8, 8_000_000, ""),
+        ("spawns", 1, 5_000_000, spawns),
+        ("spawns-nested", 8, 5_000_000, spawns),
     ] {
-        let root = package(&dir, name, &format!("{uses}{}{main}", body(depth)));
+        let uses = if first.is_empty() {
+            ""
+        } else {
+            "use Std.Thread as Thread\n\n"
+        };
+        let root = package(
+            &dir,
+            name,
+            &format!(
+                "{uses}effect Ask {{\n  ask : () -> Int,\n}}\n\n\
+                 fun sumTo (n : Int) : Int = if n == 0 then 0 else n + sumTo (n - 1)\n\n\
+                 fun under (d : Int) (n : Int) : Int =\n  \
+                 if d == 0 then sumTo n\n  \
+                 else handle under (d - 1) n + ask () with {{ ask u k -> k 1 + 0, }}\n\n\
+                 fun main () = println (show ({first}under {handlers} {depth}))\n"
+            ),
+        );
         let out = Command::new(env!("CARGO_BIN_EXE_meadow"))
             .current_dir(&root)
             .args(["run", "--release", "--runtime", "silo", "."])
@@ -1039,9 +1040,84 @@ fn recursion_under_a_handler_goes_as_deep_as_without_one_on_silo() {
         );
         assert_eq!(
             answer(&String::from_utf8_lossy(&out.stdout)),
-            (depth * (depth + 1) / 2).to_string(),
+            (depth * (depth + 1) / 2 + handlers).to_string(),
             "{name}"
         );
+    }
+}
+
+/// Only the first few segments on `main` have a gigabyte. When each had one, a
+/// program that kept twenty thousand continuations took twelve seconds on
+/// Windows to make their stacks, in place of 0.6, and a quarter as many fitted
+/// in the address space. And the few are given back: after two thousand
+/// continuations have been resumed, or dropped, a handler has a large one
+/// again.
+#[test]
+fn continuations_kept_by_the_thousand_have_small_stacks_on_silo() {
+    let dir = scratch("held");
+    let root = package(
+        &dir,
+        "held",
+        "use Std.Process\nuse Std.Collections.Vector as V\n\n\
+         effect Ask {\n  ask : Int -> Int,\n}\n\n\
+         data Held = Done Int | More (Int -> Held)\nuse Held.*\n\n\
+         data All = None | One Held All\nuse All.*\n\n\
+         fun hold (i : Int) : Held =\n  \
+         handle ask i with { ask n k -> More k, return x -> Done x }\n\n\
+         fun holdAll (n : Int) (acc : All) : All =\n  \
+         if n == 0 then acc else holdAll (n - 1) (One (hold n) acc)\n\n\
+         fun finish (h : Held) : Int =\n  match h with\n  | Done x -> x\n  | More k -> finish (k 1)\n\n\
+         fun finishAll (all : All) (acc : Int) : Int =\n  match all with\n  \
+         | None -> acc\n  | One h t -> finishAll t (acc + finish h)\n\n\
+         fun count (all : All) (acc : Int) : Int =\n  match all with\n  \
+         | None -> acc\n  | One _ t -> count t (acc + 1)\n\n\
+         fun sumTo (n : Int) : Int = if n == 0 then 0 else n + sumTo (n - 1)\n\n\
+         fun deep (n : Int) : Int =\n  \
+         handle sumTo n + ask 1 with { ask x k -> k x + 0, return x -> x }\n\n\
+         fun main () =\n  let how = V.getOr \"\" (argv ()) 0 in\n  println (show (\n    \
+         if how == \"one\" then deep 1000\n    \
+         else if how == \"resumed\" then (let n = finishAll (holdAll 2000 None) 0 in n + deep 8000000)\n    \
+         else if how == \"dropped\" then (let n = count (holdAll 2000 None) 0 in n + deep 8000000)\n    \
+         else if how == \"kept\" then (let all = holdAll 2000 None in let n = deep 1000 in n + finishAll all 0)\n    \
+         else (let all = holdAll 2000 None in let n = deep 8000000 in n + finishAll all 0)))\n",
+    );
+    let (ok, _, err) = meadow(&root, &["build", "--release", "--runtime", "silo", "."]);
+    assert!(ok, "{err}");
+    let exe = root
+        .join("target/release/native/silo")
+        .join(format!("Held{}", std::env::consts::EXE_SUFFIX));
+    let answered = |out: std::process::Output, want: &str| {
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{err}");
+        assert_eq!(answer(&String::from_utf8_lossy(&out.stdout)), want);
+    };
+    let run = |how: &str| Command::new(&exe).arg(how).output().expect("it runs");
+    answered(run("kept"), "502501");
+    answered(run("resumed"), "32000004002001");
+    answered(run("dropped"), "32000004002001");
+    // On Windows an overflow says how large the stack was: with the two
+    // thousand kept, the handler after them has a small one.
+    if cfg!(windows) {
+        let out = run("overflows");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{err}");
+        assert!(err.contains("in a stack of 256 MiB"), "{err}");
+    }
+    // On Linux a limit on the address space says it: a thousand gibibytes hold
+    // two thousand small stacks, and not two thousand large ones. And where
+    // there is no room for a large one, as within 2000 MiB, a small one does.
+    if cfg!(target_os = "linux") {
+        for (how, kib, want) in [
+            ("kept", 1000u64 << 20, "502501"),
+            ("one", 2000 << 10, "500501"),
+        ] {
+            let out = Command::new("sh")
+                .args(["-c", &format!("ulimit -v {kib} && exec \"$0\" {how}")])
+                .arg(&exe)
+                .output()
+                .expect("a shell");
+            answered(out, want);
+        }
     }
 }
 

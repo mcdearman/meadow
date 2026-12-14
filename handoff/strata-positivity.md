@@ -156,8 +156,8 @@ Plainer still, every function's type has the one key, `"@pi"`:
     bad = run (\u -> (ask {() -> Void} ()) ())
 
 and so `State A` is `State B` for any two function types, which ties a knot through a `State` too.
-A patch written for Idyll puts it right (`keyUnder` in `Strata/src/Eval.mw`)
-copy is beside it): with it front/ agrees with the Rust compiler on all of these.
+A patch written for Idyll puts it right (`keyUnder` in `Strata/src/Eval.mw`):
+with it front/ agrees with the Rust compiler on all of these.
 
 front/ and `recheck` accept it; the Rust compiler refuses it. `Va.atomKey` has `" case@" ++ the number
 of alternatives`, with the same trouble for what is keyed by it (a grade). The key has to say what the

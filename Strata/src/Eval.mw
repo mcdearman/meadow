@@ -317,11 +317,19 @@ fun stuck (head : Value) (elim : Elim) : Value =
   | Value.Comp t e -> Core.Comp (quote tc l t) (quote tc l e)
   | Value.Code a -> Core.Code (quote tc l a)
   | Value.Quote q -> Core.Quote (quote tc l q)
-  | Value.Handle env (Core.Handle body ret ops) ->
-      let part = \c -> quote tc l (eval tc env c) in
-      Core.Handle (part body) (part ret) (V.map (\o -> match o with | OpClause.OpClause u n k b -> OpClause.OpClause u n k (part b)) ops)
-  | Value.Handle _ c -> c
+  | Value.Handle env c ->
+      let (body, ret, ops) = handleParts tc env c in
+      Core.Handle (quote tc l body) (quote tc l ret) (V.map (\o -> match o with | (u, n, k, b) -> OpClause.OpClause u n k (quote tc l b)) ops)
   | Value.Row (Row.Row ls ts) -> Core.Row (V.map (\kv -> quote tc l (snd kv)) ls) (V.map (\kv -> quote tc l (snd kv)) ts)
+
+-- What a `handle` is made of, where it was: its body, its `return`, and for
+-- each clause its operation's unique and name, how many erased arguments it
+-- takes, and itself.
+@pub fun handleParts (tc : Tc s f p) (env : Env) (c : Core) : (Value, Value, [(Int, String, Int, Value)]) ! { St s | e } =
+  match c with
+  | Core.Handle body ret ops ->
+      (eval tc env body, eval tc env ret, V.map (\o -> match o with | OpClause.OpClause u n k b -> (u, n, k, eval tc env b)) ops)
+  | _ -> (Value.Error, Value.Error, [])
 
 fun quoteSpine (tc : Tc s f p) (l : Int) (head : Core) (sp : [Elim]) : Core ! { St s | e } =
   V.foldl

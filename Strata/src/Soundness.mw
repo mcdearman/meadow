@@ -234,3 +234,19 @@ fun aFunctionInAGradeIsItsOwn () =
   let a = assertFalse (unify tc 0 (twice (lit 1)) (twice (lit 2))) "at two functions" in
   let b = assertFalse (unify tc 0 (twice (v 0)) (twice (lit 2))) "one of them the identity" in
   assertTrue (unify tc 0 (twice (lit 1)) (twice (lit 1))) "at one"
+
+-- Two `handle`s of two variables that have one name.
+@test
+fun aHandleIsToldByItsVariablesNotTheirNames () =
+  let tc = state () in
+  let env = Va.push (Va.push (Va.emptyEnv ()) (Va.vvar 0 "x")) (Va.vvar 1 "x") in
+  let handles = \i -> eval tc env (Core.Handle (v i) (lam "r" (v 0)) []) in
+  let a = assertFalse (unify tc 2 (handles 0) (handles 1)) "`handle x` at two `x`s" in
+  let b = assertTrue (unify tc 2 (handles 1) (handles 1)) "and at one" in
+  -- one a metavariable is solved with is in the metavariable's own variables
+  let m = T.newMeta tc (MetaInfo.MetaInfo 0 (Origin.Inferred "a test") None) in
+  let at = \j k -> Value.Flex m [Elim.App (Va.vvar j "x"), Elim.App (Va.vvar k "x")] in
+  let c = assertTrue (unify tc 2 (at 1 0) (handles 1)) "`?m x1 x0 =? handle x0`" in
+  let d = assertTrue (unify tc 2 (at 1 0) (handles 1)) "is so from then on" in
+  let e = assertFalse (unify tc 2 (at 1 0) (handles 0)) "and is no other" in
+  assertTrue (unify tc 2 (at 0 1) (handles 0)) "at other variables, another"

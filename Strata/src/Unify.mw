@@ -30,7 +30,7 @@ use Strata.Grade as G
 use Strata.Tc (Tc, Meta, MetaInfo, MetaTy, Origin)
 use Strata.Tc as T
 use Strata.Ctx (Ctx)
-use Strata.Eval (force, forceNamed, apply, vapp, vsplice, eval, quote, row, rowParts, toPoly, effectKey, renormalise)
+use Strata.Eval (force, forceNamed, apply, vapp, vsplice, eval, quote, row, rowParts, toPoly, handleParts, renormalise)
 use Std.Collections.Vector as V
 use Std.Collections.HashMap as Hm
 use Std.Collections.HashMap (HashMap)
@@ -101,7 +101,14 @@ use Std.Maybe.Maybe.*
   | (Value.BoxTy g1 a1, Value.BoxTy g2 a2) -> unify tc l g1 g2 and unify tc l a1 a2
   | (Value.GradeRange a1 b1, Value.GradeRange a2 b2) -> unify tc l a1 a2 and unify tc l b1 b2
   | (Value.BoxIntro a, Value.BoxIntro b) -> unify tc l a b
-  | (Value.Handle _ _, Value.Handle _ _) -> C.shown False (quote tc l t) == C.shown False (quote tc l u)
+  -- a `handle` runs at run time alone, so two are the same part by part
+  | (Value.Handle env1 h1, Value.Handle env2 h2) ->
+      let (b1, r1, ops1) = handleParts tc env1 h1 in
+      let (b2, r2, ops2) = handleParts tc env2 h2 in
+      unify tc l b1 b2 and unify tc l r1 r2 and V.len ops1 == V.len ops2
+        and V.all
+          (\pr -> match pr with | ((u1, _, n1, c1), (u2, _, n2, c2)) -> u1 == u2 and n1 == n2 and unify tc l c1 c2)
+          (V.zip ops1 ops2)
   | (Value.Comp a e, Value.Comp b f) -> unify tc l a b and unify tc l e f
   | (Value.Rigid k _ sp, Value.Rigid k2 _ sp2) if k == k2 -> unifySpine tc l sp sp2
   | (Value.Opaque a _ sp, Value.Opaque b _ sp2) if a == b -> unifySpine tc l sp sp2
@@ -687,7 +694,12 @@ fun rename (tc : Tc s f p) (m : Int) (pren : Renaming) (v : Value) : Maybe Core 
           (match (go t, go e) with
            | (Just a, Just b) -> Just (Core.Comp a b)
            | _ -> None)
-      | Value.Handle env c -> Just c
+      | Value.Handle env c ->
+          let (body, ret, ops) = handleParts tc env c in
+          let clauses = V.map (\o -> match o with | (u, n, k, b) -> M.map (\x -> OpClause.OpClause u n k x) (go b)) ops in
+          (match (go body, go ret) with
+           | (Just b, Just r) if V.all M.isSome clauses -> Just (Core.Handle b r (V.concatMap (\x -> match x with | Just o -> [o] | None -> []) clauses))
+           | _ -> None)
       | Value.Row (Row.Row ls ts) ->
           let ls2 = V.map (\kv -> go (snd kv)) ls in
           let ts2 = V.map (\kv -> go (snd kv)) ts in

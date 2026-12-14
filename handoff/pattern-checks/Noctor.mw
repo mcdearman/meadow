@@ -1,0 +1,5 @@
+data Head = Con Int | BoolLit Bool
+
+fun f (h : Head) : Int = match h with | Head.Bool b -> if b then 1 else 2 | _ -> 3
+
+fun main () = println (show (f (Head.BoolLit True)))

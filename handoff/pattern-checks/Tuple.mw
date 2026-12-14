@@ -1,0 +1,9 @@
+-- Meadow nightly 2026-12-07 739de6e: `meadow run` says
+--   error: .../link/program.cut: `v1950` is not bound
+-- for a tuple pattern inside a vector pattern. `[x]` then `match x with | (e, w)` is fine.
+fun f (xs : [(Int, Int)]) : Int =
+  match xs with
+  | [(e, w)] -> e + w
+  | _ -> 0
+
+fun main () = println (show (f [(1, 3)]))

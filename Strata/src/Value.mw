@@ -283,13 +283,12 @@ fun addJoined (p : Poly) (key : [String]) (atoms : [Value]) (g : Grade) : Poly =
 
 -- --- keys ----------------------------------------------------------------------
 
-fun padded (n : Int) : String =
-  let s = show n in
-  S.repeat "0" (20 - stringByteLength s) ++ s
-
 -- A printed form of a stuck value, the same for two values only if they are
--- the same; sound but incomplete under binders, which is fine for what
--- reaches it: variables, and metavariables applied to variables.
+-- the same. It says what is in a function's type, a lambda and the
+-- alternatives of a `case` that waits as they are written (`Core.keyed`),
+-- each variable from around them by its value's key, so two that come to the
+-- same thing may have different keys. (`Eval.effectKey` works out what they
+-- come to first, which takes the checker's state.)
 @pub fun atomKey (v : Value) : String =
   let spine =
     \sp ->
@@ -300,33 +299,46 @@ fun padded (n : Int) : String =
              match e with
              | Elim.App a -> " (" ++ atomKey a ++ ")"
              | Elim.Unbox -> " unbox"
-             | Elim.Case _ alts -> " case@" ++ show (V.len alts)
+             | Elim.Case env alts ->
+                 " case{"
+                   ++ S.join
+                        "; "
+                        (V.map
+                           (\a -> match a with | CaseAlt.CaseAlt h _ vars body -> C.headKey h ++ " " ++ show (V.len vars) ++ " -> " ++ closureKey env (V.len vars) body)
+                           alts)
+                   ++ "}"
              | Elim.Splice -> " splice")
            sp)
   in
   match v with
-  | Value.Rigid l _ sp -> "v" ++ padded l ++ spine sp
-  | Value.Flex m sp -> "?" ++ padded m ++ spine sp
-  | Value.Opaque u _ sp -> "c" ++ padded u ++ spine sp
+  | Value.Rigid l _ sp -> "v" ++ C.padded l ++ spine sp
+  | Value.Flex m sp -> "?" ++ C.padded m ++ spine sp
+  | Value.Opaque u _ sp -> "c" ++ C.padded u ++ spine sp
   | Value.Stuck h sp -> "(" ++ atomKey h ++ ")" ++ spine sp
   | Value.Type n -> "Type " ++ show n
   | Value.MetaType n -> "MetaType " ++ show n
   | Value.Code a -> "(Code " ++ atomKey a ++ ")"
   | Value.Quote q -> "quote{" ++ atomKey q ++ "}"
   | Value.LitTy b -> C.builtinName b
-  | Value.Lit l -> C.literalShown l
+  | Value.Lit l -> C.literalKey l
   | Value.Error -> "!"
   | Value.BoxIntro e -> "[" ++ atomKey e ++ "]"
-  | Value.BoxTy g a -> atomKey a ++ " [" ++ atomKey g ++ "]"
+  | Value.BoxTy g a -> "(box " ++ atomKey g ++ ", " ++ atomKey a ++ ")"
   | Value.GradeRange lo hi -> "(" ++ atomKey lo ++ ".." ++ atomKey hi ++ ")"
   | Value.Grade (Poly.Poly ts) ->
       "(" ++ S.join "+" (V.map (\t -> match t with | (k, _, g) -> G.shown g ++ "*" ++ S.join "*" k) ts) ++ ")"
-  | Value.Prim p args -> C.primName p ++ S.join "" (V.map (\a -> " (" ++ atomKey a ++ ")") args)
+  | Value.Prim p args -> "#" ++ C.primName p ++ S.join "" (V.map (\a -> " (" ++ atomKey a ++ ")") args)
   | Value.Comp t e -> "(" ++ atomKey t ++ " ! " ++ atomKey e ++ ")"
-  | Value.Row (Row.Row ls ts) -> "{" ++ S.join "," (V.map fst (V.append ls ts)) ++ "}"
-  | Value.Pi _ _ _ _ _ _ -> "@pi"
-  | Value.Lam _ _ -> "@lam"
-  | Value.Handle _ _ -> "@handle"
+  | Value.Row (Row.Row ls ts) -> "{" ++ S.join ", " (V.map fst ls) ++ " | " ++ S.join ", " (V.map fst ts) ++ "}"
+  | Value.Pi _ icit g r dom (Closure.Closure env cod) ->
+      let how = match icit with | Icit.Explicit -> "explicit" | Icit.Implicit -> "implicit" | Icit.Auto -> "auto" in
+      "(pi " ++ how ++ " [" ++ atomKey g ++ ", " ++ atomKey r ++ ", " ++ atomKey dom ++ "] " ++ closureKey env 1 cod ++ ")"
+  | Value.Lam _ (Closure.Closure env body) -> "(\\" ++ closureKey env 1 body ++ ")"
+  | Value.Handle env c -> closureKey env 0 c
+
+-- A term under `n` binders in an environment.
+fun closureKey (env : Env) (n : Int) (c : Core) : String =
+  C.keyedUnder n (\i -> match envGet env i with | Just v -> "<" ++ atomKey v ++ ">" | None -> "!") c
 
 -- --- tests -------------------------------------------------------------------
 

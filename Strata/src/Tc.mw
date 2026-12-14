@@ -218,6 +218,8 @@ use Std.Maybe.Maybe.*
   -- that a solution is being read off what it was equated with keeping
   -- definitions by their names (`Unify.solveMeta`)
   naming : StRef s Bool,
+  -- the level `Eval.effectKey` binds variables from, past every one there is
+  keyBase : StRef s Int,
   -- the data types that live above `Type`, and where
   large : StRef s (HashMap Int Int),
   -- that the application being inferred is the head of `f x @{d}`
@@ -312,6 +314,7 @@ use Std.Maybe.Maybe.*
     opens = newRef Hm.empty,
     opening = newRef [],
     naming = newRef False,
+    keyBase = newRef 1099511627776,
     large = newRef Hm.empty,
     autoGiven = newRef False,
     forced = newRef Hm.empty,
@@ -388,6 +391,7 @@ use Std.Maybe.Maybe.*
     opens = newRef (getRef tc.opens),
     opening = newRef (getRef tc.opening),
     naming = newRef False,
+    keyBase = newRef (getRef tc.keyBase),
     large = newRef (getRef tc.large),
     autoGiven = newRef (getRef tc.autoGiven),
     forced = newRef (getRef tc.forced),

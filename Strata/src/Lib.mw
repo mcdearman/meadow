@@ -38,3 +38,6 @@
 
 @cfg(test)
 mod Tests
+
+@cfg(test)
+mod Soundness

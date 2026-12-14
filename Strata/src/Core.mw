@@ -28,6 +28,7 @@ use Strata.Hir as H
 use Strata.Grade (Grade)
 use Strata.Grade as G
 use Std.Collections.Vector as V
+use Std.Sort as Srt
 use Std.String as S
 use Std.Maybe.Maybe.*
 
@@ -239,6 +240,31 @@ use Std.Maybe.Maybe.*
       | Core.Splice a -> Core.Splice (go a depth)
       | other -> other
 
+-- Whether a Core term mentions the variable of index `i`.
+@pub fun mentions (c : Core) (i : Int) : Bool =
+  match c with
+  | Core.Var j _ -> j == i
+  | Core.Pi _ _ g r dom cod -> mentions g i or mentions r i or mentions dom i or mentions cod (i + 1)
+  | Core.Lam _ b -> mentions b (i + 1)
+  | Core.Let _ e b -> mentions e i or mentions b (i + 1)
+  | Core.App a b -> mentions a i or mentions b i
+  | Core.BoxTy a b -> mentions a i or mentions b i
+  | Core.GradeAdd a b -> mentions a i or mentions b i
+  | Core.GradeMul a b -> mentions a i or mentions b i
+  | Core.GradeRange a b -> mentions a i or mentions b i
+  | Core.BoxIntro a -> mentions a i
+  | Core.Unbox a -> mentions a i
+  | Core.Code a -> mentions a i
+  | Core.Quote a -> mentions a i
+  | Core.Splice a -> mentions a i
+  | Core.Runtime (Note.Has t) a -> mentions t i or mentions a i
+  | Core.Runtime _ a -> mentions a i
+  | Core.Comp a e -> mentions a i or mentions e i
+  | Core.Handle b r ops -> mentions b i or mentions r i or V.any (\o -> match o with | OpClause.OpClause _ _ _ body -> mentions body i) ops
+  | Core.Row ls ts -> V.any (\x -> mentions x i) (V.append ls ts)
+  | Core.Case s alts -> mentions s i or V.any (\a -> match a with | CaseAlt.CaseAlt _ _ vars body -> mentions body (i + V.len vars)) alts
+  | _ -> False
+
 -- The term with each solved metavariable replaced by its solution
 -- (`Core::zonked`). One applied to a spine has a function of it for its
 -- solution, which is applied there and then, for each argument that is a
@@ -434,6 +460,101 @@ fun tupleItems (acc : [Core]) (rest : Core) : ([Core], Core) =
 
 -- A term as the Rust checker prints it, for a module that is linear or not.
 @pub fun shown (linear : Bool) (c : Core) : String = go linear c 0
+
+-- --- keys ----------------------------------------------------------------------
+
+-- A printed form of a term, the same for two only if they are the same term:
+-- what a row's effects and a polynomial's atoms are told apart by. It says
+-- everything a term has in it -- each constant by its unique, each part of a
+-- binder, what each alternative of a `case` gives -- but no name, which says
+-- nothing: a variable bound in the term is how many binders out it is, and
+-- `free` says what any other is, by its index outside the term. So it is not
+-- `shown`, which prints names and leaves out what a reader need not be told.
+--
+-- A lambda that does what a term it is given to does, `\x -> f x`, has that
+-- term's key: functions are the same up to eta. (Of two terms that are the
+-- same for another reason, a definition and what it unfolds to, say, the keys
+-- may differ; what uses keys is to ask `Unify` then.)
+@pub fun keyed free (c : Core) : String = keyedUnder 0 free c
+
+-- The same, under `d` binders of the term's own, or of what it is the body
+-- of.
+@pub fun keyedUnder (d : Int) free (c : Core) : String =
+  let of = \x -> keyedUnder d free x in
+  let under = \n x -> keyedUnder (d + n) free x in
+  let all = \xs -> S.join ", " (V.map of xs) in
+  match c with
+  | Core.Type n -> "Type " ++ show n
+  | Core.MetaType n -> "MetaType " ++ show n
+  | Core.LitTy b -> builtinName b
+  | Core.Lit l -> literalKey l
+  | Core.Prim p -> "#" ++ primName p
+  | Core.Var i _ -> if i < d then "b" ++ show i else free (i - d)
+  | Core.Opaque u _ -> "c" ++ padded u
+  | Core.Meta m -> "?" ++ padded m
+  | Core.App f a -> of f ++ " (" ++ of a ++ ")"
+  | Core.Runtime _ inner -> of inner
+  | Core.Lam _ body ->
+      (match applied0 body with
+       | Just f -> of f
+       | None -> "(\\" ++ under 1 body ++ ")")
+  | Core.Pi _ icit g r dom cod ->
+      let how = match icit with | Icit.Explicit -> "explicit" | Icit.Implicit -> "implicit" | Icit.Auto -> "auto" in
+      "(pi " ++ how ++ " [" ++ all [g, r, dom] ++ "] " ++ under 1 cod ++ ")"
+  | Core.BoxTy g a -> "(box " ++ all [g, a] ++ ")"
+  | Core.BoxIntro a -> "[" ++ of a ++ "]"
+  | Core.Unbox a -> "(" ++ of a ++ ") unbox"
+  | Core.Let _ e b -> "(let " ++ of e ++ " in " ++ under 1 b ++ ")"
+  | Core.GradeLit g -> "(grade " ++ G.shown g ++ ")"
+  | Core.GradeAdd a b -> "(add " ++ all [a, b] ++ ")"
+  | Core.GradeMul a b -> "(mul " ++ all [a, b] ++ ")"
+  | Core.GradeRange a b -> "(range " ++ all [a, b] ++ ")"
+  | Core.Case s alts ->
+      "(" ++ of s ++ ") case{"
+        ++ S.join
+             "; "
+             (V.map
+                (\a -> match a with | CaseAlt.CaseAlt h _ vars body -> headKey h ++ " " ++ show (V.len vars) ++ " -> " ++ under (V.len vars) body)
+                alts)
+        ++ "}"
+  | Core.Comp t e -> "(" ++ of t ++ " ! " ++ of e ++ ")"
+  -- (a set: in the order of what is in it, not the order it came in)
+  | Core.Row ls ts -> "{" ++ S.join ", " (Srt.sort (V.map of ls)) ++ " | " ++ S.join ", " (Srt.sort (V.map of ts)) ++ "}"
+  | Core.Handle b r ops ->
+      "handle{" ++ of b ++ "; " ++ of r
+        ++ S.join "" (V.map (\o -> match o with | OpClause.OpClause u _ n body -> "; " ++ show u ++ " " ++ show n ++ " -> " ++ of body) ops)
+        ++ "}"
+  | Core.Code a -> "(Code " ++ of a ++ ")"
+  | Core.Quote a -> "quote{" ++ of a ++ "}"
+  | Core.Splice a -> "(" ++ of a ++ ") splice"
+  | Core.Error -> "!"
+
+-- `f`, of the body `f x` of a lambda over `x`, where `f` has no `x` in it.
+fun applied0 (body : Core) : Maybe Core =
+  match body with
+  | Core.Runtime _ inner -> applied0 inner
+  | Core.App f (Core.Var 0 _) ->
+      if mentions f 0 then None
+      else Just (transform f 0 (\x d -> match x with | Core.Var i n -> if i > d then Just (Core.Var (i - 1) n) else None | _ -> None))
+  | _ -> None
+
+@pub fun headKey (h : Head) : String = match h with | Head.Con u -> "c" ++ show u | Head.BoolLit b -> if b then "True" else "False"
+
+-- A literal, which type it is of among the rest.
+@pub fun literalKey (l : Literal) : String =
+  match l with
+  | Literal.Word w n -> "(" ++ w ++ " " ++ show n ++ ")"
+  | Literal.Float32 x -> "(f32 " ++ display x ++ ")"
+  | Literal.Float x -> "(float " ++ display x ++ ")"
+  | Literal.Str s -> "(str " ++ H.debugString s ++ ")"
+  | Literal.Char x -> "(char " ++ show (charCode x) ++ ")"
+  | _ -> literalShown l
+
+-- (padded, so that the order of the keys, which is the order a row's effects
+-- are in, is the numbers')
+@pub fun padded (n : Int) : String =
+  let s = show n in
+  S.repeat "0" (20 - stringByteLength s) ++ s
 
 -- --- tests -------------------------------------------------------------------
 

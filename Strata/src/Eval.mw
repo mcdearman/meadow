@@ -387,31 +387,28 @@ fun rowItem (tc : Tc s f p) (r : Row) (item : Value) : Row ! { St s | e } =
   | Value.Flex m sp -> Va.rowInsert r (effectKey tc (Value.Flex m sp)) (Value.Flex m sp) True
   | fv -> Va.rowInsert r (effectKey tc fv) fv False
 
--- A printed form of an effect, the same for two only if they are the same,
--- every solved metavariable in it expanded.
+-- A printed form of an effect, the same for two only if they are the same:
+-- the key of what it comes to (`Core.keyed`), read back with every solved
+-- metavariable expanded, its free variables by their levels. Two effects with
+-- one key are taken for one, handled as one, so what it leaves out of a value
+-- it takes two types for the same by: a function's type, a lambda and what
+-- each alternative of a `case` that waits gives are all in it.
+--
+-- Reading back binds variables of its own, which are to be no variable of the
+-- value's: they are past `tc.keyBase`, further than any there is. And reading
+-- back a row in the effect asks for the keys of what is in that, where the
+-- variables just bound are free, so within it the base is further yet.
 @pub fun effectKey (tc : Tc s f p) (v : Value) : String ! { St s | e } =
-  let spine =
-    \sp ->
-      S.join
-        ""
-        (V.map
-           (\e ->
-             match e with
-             | Elim.App a -> " (" ++ effectKey tc a ++ ")"
-             | Elim.Unbox -> " Unbox"
-             | Elim.Case _ _ -> " Case"
-             | Elim.Splice -> " Splice")
-           sp)
-  in
   match force tc v with
-  | Value.Rigid l _ sp -> "v" ++ padded l ++ spine sp
-  | Value.Flex m sp -> "?" ++ padded m ++ spine sp
-  | Value.Opaque u _ sp -> "c" ++ padded u ++ spine sp
-  | fv -> Va.atomKey fv
-
-fun padded (n : Int) : String =
-  let s = show n in
-  S.repeat "0" (20 - stringByteLength s) ++ s
+  | Value.Rigid l _ [] -> "v" ++ C.padded l
+  | Value.Flex m [] -> "?" ++ C.padded m
+  | Value.Opaque u _ [] -> "c" ++ C.padded u
+  | fv ->
+      let base = getRef tc.keyBase in
+      let w = setRef tc.keyBase (base + 1048576) in
+      let core = quote tc base fv in
+      let w2 = setRef tc.keyBase base in
+      C.keyed (\i -> "v" ++ C.padded (base - i - 1)) core
 
 -- A row's effects and row variables.
 @pub fun rowParts (tc : Tc s f p) (v : Value) : Row ! { St s | e } = rowInto tc (Row.Row [] []) [v]

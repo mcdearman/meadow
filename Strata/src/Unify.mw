@@ -233,7 +233,7 @@ fun unifyRows (tc : Tc s f p) (l : Int) (t : Value) (u : Value) (pair : Bool) : 
     | None -> False
     | Just True -> unifyRows tc l t u False
     | Just False ->
-        match (only (rowParts tc t) (rowParts tc u), only (rowParts tc u) (rowParts tc t)) with
+        match apart tc l t u with
         | ((la, ta), (lb, tb)) ->
             if V.isEmpty la and V.isEmpty ta and V.isEmpty lb and V.isEmpty tb then True
             -- one side's extra is one row variable: it is the other's extra
@@ -254,6 +254,30 @@ fun unifyRows (tc : Tc s f p) (l : Int) (t : Value) (u : Value) (pair : Bool) : 
               | None -> False
             else False
 
+-- What two rows have more than each other, without the effects that are the
+-- same though their keys are not, as `E f` and `E (\b -> Int)` are where `f`
+-- unfolds to that: of one head, each side having one left of it.
+fun apart (tc : Tc s f p) (l : Int) (t : Value) (u : Value) : (([Value], [Value]), ([Value], [Value])) ! { St s | e } =
+  match (only (rowParts tc t) (rowParts tc u), only (rowParts tc u) (rowParts tc t)) with
+  | ((la, ta), (lb, tb)) ->
+      let keep =
+        V.foldl
+          (\acc x ->
+            match acc with
+            | (xs, ys) ->
+                (match effectHead tc x with
+                 | None -> (V.pushBack xs x, ys)
+                 | Just h ->
+                     let mine = V.filter (\z -> effectHead tc z == Just h) la in
+                     let theirs = V.filter (\z -> effectHead tc z == Just h) lb in
+                     if V.len mine == 1 and V.len theirs == 1 and unify tc l x (V.getOr Value.Error theirs 0) then
+                       (xs, V.filter (\z -> effectHead tc z != Just h) ys)
+                     else (V.pushBack xs x, ys)))
+          ([], lb)
+          la
+      in
+      ((fst keep, ta), (snd keep, tb))
+
 fun merge (tc : Tc s f p) (l : Int) (ts : [Value]) : Bool ! { St s | e } =
   V.len ts < 2 or not (V.all isFlex ts) or V.all (\x -> unify tc l x (V.getOr Value.Error ts 0)) (V.drop ts 1)
 
@@ -263,18 +287,19 @@ fun merge (tc : Tc s f p) (l : Int) (ts : [Value]) : Bool ! { St s | e } =
   if rowHasError tc effects or rowHasError tc allowed then True
   else
     -- an effect with parameters is the allowed one of its head, if just one
+    let paired =
+      \(al : [(String, Value)]) kv ->
+        match effectHead tc (snd kv) with
+        | None -> False
+        | Just h ->
+            let same = V.filter (\w2 -> effectHead tc w2 == Just h) (V.map snd al) in
+            V.len same == 1 and unify tc l (snd kv) (V.getOr Value.Error same 0)
+    in
     let w =
       match (rowParts tc effects, rowParts tc allowed) with
       | (Row.Row el _, Row.Row al _) ->
           V.foldl
-            (\acc kv ->
-              if V.any (\k2 -> fst k2 == fst kv) al then acc
-              else
-                match effectHead tc (snd kv) with
-                | None -> acc
-                | Just h ->
-                    let same = V.filter (\w2 -> effectHead tc w2 == Just h) (V.map snd al) in
-                    if V.len same == 1 then (let b = unify tc l (snd kv) (V.getOr Value.Error same 0) in ()) else acc)
+            (\acc kv -> if V.any (\k2 -> fst k2 == fst kv) al then acc else (let b = paired al kv in ()))
             ()
             el
     in
@@ -282,7 +307,7 @@ fun merge (tc : Tc s f p) (l : Int) (ts : [Value]) : Bool ! { St s | e } =
     | (Row.Row el et, Row.Row al at) ->
         let missing =
           V.append
-            (V.map snd (V.filter (\kv -> not (V.any (\k2 -> fst k2 == fst kv) al)) el))
+            (V.map snd (V.filter (\kv -> not (V.any (\k2 -> fst k2 == fst kv) al or paired al kv)) el))
             (V.map snd (V.filter (\kv -> not (V.any (\k2 -> fst k2 == fst kv) at)) et))
         in
         if V.isEmpty missing then True

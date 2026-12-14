@@ -1,0 +1,236 @@
+-- What the kernel must never accept, compiled only by `meadow test`: each a
+-- term of an empty type, two different types taken for one, or a step of a
+-- proof of either, with beside it ordinary code of the same shape that the
+-- rule must still take.
+
+use Std.Test (assertEq, assertTrue, assertFalse)
+use Std.St (getRef, setRef)
+use Std.Collections.Vector as V
+use Std.Collections.HashMap as Hm
+use Std.String as S
+use Std.Maybe as M
+use Std.Maybe.Maybe.*
+use Strata.Core (Core, Builtin, Prim, Note, Head, CaseAlt, OpClause, shown)
+use Strata.Hir (Icit, Literal)
+use Strata.Grade as G
+use Strata.Value (Value, Elim)
+use Strata.Value as Va
+use Strata.Eval (eval, quote, effectKey, toPoly)
+use Strata.Unify (unify, subtype)
+use Strata.Tc (Tc, MetaInfo, MetaTy, Origin, CtorInfo, EffectInfo, OpInfo)
+use Strata.Tc as T
+use Strata.Ctx as X
+use Strata.Check (checker, ctorsFromTc, definition, verdictText)
+
+-- --- a world -----------------------------------------------------------------
+
+fun nat () : Core = Core.Opaque 1 "Nat"
+
+fun zero () : Core = Core.Opaque 2 "Z"
+
+fun succ (n : Core) : Core = Core.App (Core.Opaque 3 "S") n
+
+fun void () : Core = Core.Opaque 4 "Void"
+
+fun int () : Core = Core.LitTy Builtin.Int
+
+fun str () : Core = Core.LitTy Builtin.Str
+
+fun boolTy () : Core = Core.LitTy Builtin.Bool
+
+fun unitTy () : Core = Core.LitTy Builtin.Unit
+
+fun unit () : Core = Core.Lit Literal.Unit
+
+fun lit (n : Int) : Core = Core.Lit (Literal.Int n)
+
+fun any () : Core = Core.GradeLit G.any
+
+fun pi (x : String) (icit : Icit) (dom : Core) (cod : Core) : Core =
+  Core.Pi x icit (any ()) (any ()) dom cod
+
+fun to (dom : Core) (cod : Core) : Core = pi "_" Icit.Explicit dom cod
+
+fun lam (x : String) (body : Core) : Core = Core.Lam x body
+
+fun typedLam (x : String) (dom : Core) (body : Core) : Core =
+  Core.Runtime (Note.Binds None (Just dom)) (Core.Lam x body)
+
+fun v (i : Int) : Core = Core.Var i "x"
+
+fun app (f : Core) (args : [Core]) : Core = V.foldl (\acc a -> Core.App acc a) f args
+
+fun alt (c : Int) (name : String) (vars : [String]) (body : Core) : CaseAlt =
+  CaseAlt.CaseAlt (Head.Con c) name vars body
+
+-- `case b of { True -> yes; False -> no }`
+fun choice (b : Core) (yes : Core) (no : Core) : Core =
+  Core.Case b [
+    CaseAlt.CaseAlt (Head.BoolLit True) "True" [] yes,
+    CaseAlt.CaseAlt (Head.BoolLit False) "False" [] no
+  ]
+
+-- `Ask a`, with `ask : {a : Type} -> () -> a ! Ask a`.
+fun askOf (a : Core) : Core = Core.App (Core.Opaque 10 "Ask") a
+
+fun askAt (a : Core) : Core = app (Core.Opaque 11 "ask") [a, unit ()]
+
+-- `Fam f`, over a family of types, `f : Bool -> Type`.
+fun fam (f : Core) : Core = Core.App (Core.Opaque 12 "Fam") f
+
+-- `a ! e`
+fun does (a : Core) (e : Core) : Core = Core.Comp a (Core.Row [e] [])
+
+fun world () : [(Int, Core)] =
+  [
+    (1, Core.Type 0),
+    (2, nat ()),
+    (3, to (nat ()) (nat ())),
+    (4, Core.Type 0),
+    (10, to (Core.Type 0) (Core.LitTy Builtin.Effect)),
+    (11, pi "a" Icit.Implicit (Core.Type 0) (to (unitTy ()) (does (v 1) (askOf (v 1))))),
+    (12, to (to (boolTy ()) (Core.Type 0)) (Core.LitTy Builtin.Effect)),
+    -- `intAt : Bool -> Type; intAt b = Int`, which unfolds
+    (13, to (boolTy ()) (Core.Type 0)),
+    -- `GradeFn`'s use: a grade a function on numbers decides
+    (14, to (to (int ()) (int ())) (Core.LitTy Builtin.Grade)),
+    -- `Two`, an effect of two operations
+    (15, Core.LitTy Builtin.Effect),
+    (16, to (unitTy ()) (does (int ()) (Core.Opaque 15 "Two"))),
+    (17, to (unitTy ()) (does (void ()) (Core.Opaque 15 "Two"))),
+    -- `Any`, whose operation gives whatever is asked of it
+    (18, Core.LitTy Builtin.Effect),
+    (
+      19,
+      pi "a" Icit.Implicit (Core.Type 0) (to (unitTy ()) (does (v 1) (Core.Opaque 18 "Any")))
+    )
+  ]
+
+-- The kernel's state, knowing the world.
+fun state () : Tc s () Int ! { St s | e } =
+  let tc = T.new () 0 in
+  let w =
+    setRef
+      tc.constants
+      (V.foldl
+         (\h kv -> Hm.insert (fst kv) (eval tc (Va.emptyEnv ()) (snd kv)) h)
+         Hm.empty
+         (world ()))
+  in
+  let w2 =
+    setRef
+      tc.ctors
+      (Hm.fromVec [(2, CtorInfo.CtorInfo "Z" 1 0 0 0), (3, CtorInfo.CtorInfo "S" 1 1 0 1)])
+  in
+  let w3 = setRef tc.datas (Hm.fromVec [(1, [2, 3]), (4, [])]) in
+  let w4 = setRef tc.transparent (Hm.fromVec [(13, (Va.emptyEnv (), 1, int ()))]) in
+  let w5 =
+    setRef
+      tc.effects
+      (Hm.fromVec [
+         (10, EffectInfo.EffectInfo "Ask" [Core.Type 0] [11]),
+         (12, EffectInfo.EffectInfo "Fam" [to (boolTy ()) (Core.Type 0)] []),
+         (15, EffectInfo.EffectInfo "Two" [] [16, 17]),
+         (18, EffectInfo.EffectInfo "Any" [] [19])
+       ])
+  in tc
+
+-- What the checker says of a definition of type `ty` and term `term`.
+fun said (ty : Core) (term : Core) : String ! { St s | e } =
+  let tc = state () in
+  verdictText (definition (checker tc (ctorsFromTc tc)) (X.empty ()) ty (Just term))
+
+fun accepts (ty : Core) (term : Core) (what : String) = assertEq (said ty term) "accepted" what
+
+fun refuses (ty : Core) (term : Core) (what : String) =
+  let verdict = said ty term in assertTrue (S.startsWith "rejected" verdict) "${what}: ${verdict}"
+
+-- `handle body with { return x -> x; op .. }`
+fun handling (dom : Core) (body : Core) (ops : [OpClause]) : Core =
+  Core.Handle body (typedLam "x" dom (v 0)) ops
+
+-- --- effects are the same only where what they are given is --------------------
+
+-- `run : (() -> Void ! Ask (() -> Int)) -> Void`, which answers with a
+-- function that gives 3, run on a thunk that asks for a `() -> Void`.
+@test
+fun aFunctionsTypeInAnEffectIsItsOwn () =
+  let program =
+    \(wanted : Core) ->
+      let ask3 = OpClause.OpClause 11 "ask" 0 (lam "u" (lam "k" (Core.App (v 0) (lam "v" (lit 3))))) in
+      let run =
+        typedLam
+          "t"
+          (to (unitTy ()) (does wanted (askOf (to (unitTy ()) (int ())))))
+          (handling wanted (Core.App (v 0) (unit ())) [ask3])
+      in
+      Core.App run (lam "u" (Core.App (askAt (to (unitTy ()) wanted)) (unit ())))
+  in
+  let a = refuses (void ()) (program (void ())) "an `Ask` at `() -> Void` is none at `() -> Int`" in
+  accepts (int ()) (program (int ())) "and at the same type is the same"
+
+-- `Ask (case b of { True -> Void; False -> Int })` taken for the same with
+-- the two the other way round.
+@test
+fun aWaitingCaseInAnEffectSaysWhatItGives () =
+  let thunk =
+    \(a : Core) -> to (unitTy ()) (does (void ()) (askOf a))
+  in
+  let two = \(a : Core) (b : Core) ->
+    pi
+      "b"
+      Icit.Explicit
+      (boolTy ())
+      (to (thunk (choice (v 1) (void ()) (int ()))) (thunk (choice (v 2) a b)))
+  in
+  let id = lam "b" (lam "g" (v 0)) in
+  let a = refuses (two (int ()) (void ())) id "the alternatives the other way round" in
+  accepts (two (void ()) (int ())) id "the same alternatives"
+
+@test
+fun aFamilyInAnEffectIsItsOwn () =
+  let takes = \(f : Core) (g : Core) -> to (to (unitTy ()) (does (int ()) (fam f))) (to (unitTy ()) (does (int ()) (fam g))) in
+  let id = lam "g" (v 0) in
+  let a =
+    refuses (takes (lam "b" (int ())) (lam "x" (str ()))) id "`\\b -> Int` is not `\\x -> String`"
+  in
+  let b = accepts (takes (lam "b" (int ())) (lam "x" (int ()))) id "whatever the variable is called" in
+  let c =
+    accepts (takes (Core.Opaque 13 "intAt") (lam "b" (int ()))) id "a definition is what it unfolds to"
+  in
+  accepts (takes (lam "b" (int ())) (Core.Opaque 13 "intAt")) id "the other way round"
+
+-- A row under a binder, inside an effect: `x`, bound around the row, and
+-- `y`, bound in it, are two variables, so the row has two effects.
+@test
+fun aVariableAroundARowIsNotOneBoundInIt () =
+  let tc = state () in
+  let over =
+    \(labels : [Core]) ->
+      eval
+        tc
+        (Va.emptyEnv ())
+        (fam (lam "x" (to (unitTy ()) (Core.Comp (int ()) (Core.Row labels [])))))
+  in
+  let outer = fam (lam "y" (v 2)) in
+  let own = fam (lam "y" (v 0)) in
+  let a = assertFalse (unify tc 0 (over [outer, own]) (over [outer])) "two effects and one" in
+  let b = assertFalse (unify tc 0 (over [own]) (over [outer])) "one and the other" in
+  let c = assertTrue (unify tc 0 (over [outer, own]) (over [own, outer])) "in any order" in
+  assertEq
+    (effectKey tc (over [outer, own]))
+    (effectKey tc (over [own, outer]))
+    "and a key says the same of both"
+
+-- Two grades a function decides, each twice: `g (\x -> 1) + g (\x -> 1)`.
+@test
+fun aFunctionInAGradeIsItsOwn () =
+  let tc = state () in
+  let twice =
+    \(n : Core) ->
+      let g = Core.App (Core.Opaque 14 "gradeOf") (lam "x" n) in
+      eval tc (Va.emptyEnv ()) (Core.GradeAdd g g)
+  in
+  let a = assertFalse (unify tc 0 (twice (lit 1)) (twice (lit 2))) "at two functions" in
+  let b = assertFalse (unify tc 0 (twice (v 0)) (twice (lit 2))) "one of them the identity" in
+  assertTrue (unify tc 0 (twice (lit 1)) (twice (lit 1))) "at one"

@@ -20,16 +20,23 @@
 //! **Effects.** A `handle` pushes a frame on the handlers in scope; a
 //! `perform` runs the nearest clause for its operation, outside that frame,
 //! with the resumption and the frame's continuation. Handlers are deep: the
-//! resumption continues the body inside the frame. The frame keeps where its
-//! value goes in a cell, which resuming sets to the resumption's own
-//! continuation, so the clause that resumed gets the body's answer back -- as
-//! Meadow's evidence `target` does. A consumer runs under the handlers that
-//! were in scope where it was written; a method or a definition, under its
-//! caller's. An operation no handler answers is performed by the runtime the
-//! `native` table binds it to.
+//! resumption continues the body inside the frame. Where a frame's value goes
+//! is not the frame's to keep, since a resumption called twice needs it as it
+//! was each time: the machine has the frames running, innermost last, each
+//! with the continuation its value goes to. `perform` takes off those down to
+//! the one it finds; the resumption keeps them, and puts them back each time
+//! it is called, with that one's value going to the continuation it is called
+//! with, so the clause that resumed gets the body's answer back.
+//!
+//! A consumer runs under the handlers that were in scope where it was
+//! written; a method or a definition, under its caller's. An operation no
+//! handler answers is performed by the runtime the `native` table binds it to.
+//! One whose handler is not running -- what performs it got out of the
+//! `handle` -- is an error, but for a clause that only resumes, which needs
+//! nothing of the handler: the back end enters one where it is performed.
 
+use crate::lower::FINISHED;
 use crate::*;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -110,6 +117,8 @@ pub struct Obj<'p> {
 /// A continuation, as a value.
 pub enum Cont<'p> {
     Halt,
+    /// Where the value of a handler that is not running would go.
+    Finished,
     /// A consumer as written, with the names and the handlers in scope there.
     Consumer {
         c: &'p Consumer,
@@ -136,11 +145,19 @@ pub enum Focused<'p> {
     Method(&'p Consumer, Value<'p>),
 }
 
-/// A `perform`'s resumption: the frame it came through, and the
-/// continuation the operation's value goes to.
+/// A `perform`'s resumption: the handlers that were running between it and
+/// its own, that one first, and the continuation the operation's value goes
+/// to. None, where its handler was not running.
 pub struct Resumption<'p> {
-    frame: Rc<Frame<'p>>,
+    frames: Vec<Running<'p>>,
     cont: Rc<Cont<'p>>,
+}
+
+/// A handler running, and where its value goes.
+#[derive(Clone)]
+struct Running<'p> {
+    frame: Rc<Frame<'p>>,
+    to: Rc<Cont<'p>>,
 }
 
 /// A handler in scope.
@@ -149,8 +166,6 @@ pub struct Frame<'p> {
     env: Env<'p>,
     /// The handlers outside this one, which its clauses run under.
     outer: Handlers<'p>,
-    /// Where the handle's value goes now.
-    target: RefCell<Rc<Cont<'p>>>,
 }
 
 pub type Handlers<'p> = Option<Rc<HandlerList<'p>>>;
@@ -263,6 +278,8 @@ struct Machine<'p> {
     program: &'p Program,
     defs: HashMap<&'p Symbol, &'p Def>,
     vals: HashMap<&'p Symbol, Value<'p>>,
+    /// The handlers running, innermost last.
+    running: Vec<Running<'p>>,
     natives: HashMap<&'p Symbol, &'p str>,
     roles: HashMap<&'p str, &'p Symbol>,
     opts: Options,
@@ -291,6 +308,7 @@ impl<'p> Machine<'p> {
             program,
             defs: program.defs.iter().map(|d| (&d.symbol, d)).collect(),
             vals: HashMap::new(),
+            running: Vec::new(),
             natives: program
                 .natives
                 .iter()
@@ -381,11 +399,17 @@ impl<'p> Machine<'p> {
                 self.halted = Some(v);
                 Ok(State::Done)
             }
+            Cont::Finished => err(FINISHED),
             Cont::Return(frame) => {
                 let (x, kname, body) = &frame.handle.ret;
-                let target = frame.target.borrow().clone();
+                // Any inside it still there are what a jump past them left.
+                let Some(i) = self.running_at(frame) else {
+                    return err(FINISHED);
+                };
+                let to = self.running[i].to.clone();
+                self.running.truncate(i);
                 let env = bind(&frame.env, &x.name, v);
-                let env = bind(&env, kname, Value::Cont(target));
+                let env = bind(&env, kname, Value::Cont(to));
                 Ok(exec(Focused::Statement(body), env, frame.outer.clone()))
             }
             Cont::Focus {
@@ -583,12 +607,15 @@ impl<'p> Machine<'p> {
                 self.perform(op, vals, k, handlers)
             }
             Statement::Handle(h) => {
-                let target = self.cont(&h.cont, &env, &handlers)?;
+                let to = self.cont(&h.cont, &env, &handlers)?;
                 let frame = Rc::new(Frame {
                     handle: h,
                     env: env.clone(),
                     outer: handlers.clone(),
-                    target: RefCell::new(target),
+                });
+                self.running.push(Running {
+                    frame: frame.clone(),
+                    to,
                 });
                 let inside = Some(Rc::new(HandlerList {
                     frame: frame.clone(),
@@ -644,11 +671,23 @@ impl<'p> Machine<'p> {
                     return err("a resumption is a function: `apply(v; k)`");
                 }
                 let (v, k) = (vals.into_iter().next(), ks.into_iter().next());
-                *r.frame.target.borrow_mut() = k.expect("one continuation");
+                let mut frames = r.frames.clone();
+                if let Some(own) = frames.first_mut() {
+                    own.to = k.expect("one continuation");
+                }
+                self.running.extend(frames);
                 Ok(State::Give(v.expect("one value"), r.cont.clone()))
             }
             other => err(format!("`{m}` called on {}, not an object", other.kind())),
         }
+    }
+
+    /// Where `frame` is among the handlers running: the last, if it is running
+    /// more than once, which a resumption called from under itself has it do.
+    fn running_at(&self, frame: &Rc<Frame<'p>>) -> Option<usize> {
+        self.running
+            .iter()
+            .rposition(|r| Rc::ptr_eq(&r.frame, frame))
     }
 
     fn perform(
@@ -669,17 +708,24 @@ impl<'p> Machine<'p> {
                     ));
                 }
                 let frame = h.frame.clone();
-                let resumption = Value::Resume(Rc::new(Resumption {
-                    frame: frame.clone(),
-                    cont: k,
-                }));
-                let target = frame.target.borrow().clone();
+                let (frames, to) = match self.running_at(&frame) {
+                    Some(i) => {
+                        let frames = self.running.split_off(i);
+                        let to = frames[0].to.clone();
+                        (frames, to)
+                    }
+                    None if crate::lower::only_resumes(clause) => {
+                        (Vec::new(), Rc::new(Cont::Finished))
+                    }
+                    None => return err(FINISHED),
+                };
+                let resumption = Value::Resume(Rc::new(Resumption { frames, cont: k }));
                 let mut env = frame.env.clone();
                 for (b, v) in clause.params.iter().zip(vals) {
                     env = bind(&env, &b.name, v);
                 }
                 env = bind(&env, &clause.resumption, resumption);
-                env = bind(&env, &clause.cont, Value::Cont(target));
+                env = bind(&env, &clause.cont, Value::Cont(to));
                 return Ok(exec(
                     Focused::Statement(&clause.body),
                     env,

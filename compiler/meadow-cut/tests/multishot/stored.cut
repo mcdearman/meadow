@@ -1,0 +1,46 @@
+cut 0
+entry t:Main/main
+answer str
+
+data t:Main/Step { Done(i64); More(ptr) }
+
+effect t:Main/M { @many mm(unit) -> i64 }
+effect t:Main/N { ni(unit) -> i64 }
+
+def t:Main/show (n: i64; k: ptr) ! {} =
+  prim lt(n, 10;
+    μ̃ u: unit. prim div(n, 10; μ̃ q: i64. t:Main/show(q; μ̃ hi: str. prim mod(n, 10; μ̃ r: i64.
+      t:Main/digit(r; μ̃ d: str. prim concatStrings([hi, d]; k))))),
+    μ̃ u: unit. t:Main/digit(n; k))
+
+def t:Main/digit (d: i64; k: ptr) ! {} =
+  prim add(d, 1; μ̃ e: i64. prim stringSlice("0123456789", d, e; k))
+
+def t:Main/inner (; k: ptr) ! {t:Main/M} =
+  handle {
+    t:Main/N.ni(u: unit; r: ptr, h: ptr) =>
+      <r | resume(1; μ̃ v: i64. prim mul(v, 2; h))>;
+    return(x: i64; h: ptr) => <x | h>
+  } in μ b.
+    perform t:Main/N.ni(unit; μ̃ a: i64. perform t:Main/M.mm(unit; μ̃ m: i64.
+      perform t:Main/N.ni(unit; μ̃ c: i64. prim add(a, m; μ̃ s: i64. prim add(s, c; b)))))
+  ; k
+
+def t:Main/done (s: ptr; k: ptr) =
+  <s | case { t:Main/Step.Done(n: i64) => <n | k>; t:Main/Step.More(r: ptr) => <0 | k> }>
+
+def t:Main/again (r: ptr, with: i64, acc: i64; k: ptr) =
+  <r | apply(with; μ̃ s: ptr. t:Main/done(s; μ̃ n: i64.
+    prim mul(acc, 1000; μ̃ a: i64. prim add(a, n; k))))>
+
+def t:Main/main (; k: ptr) =
+  handle {
+    t:Main/M.mm(u: unit; r: ptr, h: ptr) => <t:Main/Step.More(r) | h>;
+    return(x: i64; h: ptr) => <t:Main/Step.Done(x) | h>
+  } in μ b. t:Main/inner(; b)
+  ; case {
+      t:Main/Step.Done(n: i64) => t:Main/show(n; k);
+      t:Main/Step.More(r: ptr) =>
+        t:Main/again(r, 2, 0; μ̃ a: i64. t:Main/again(r, 3, a; μ̃ b: i64.
+          t:Main/again(r, 2, b; μ̃ c: i64. t:Main/show(c; k))))
+    }

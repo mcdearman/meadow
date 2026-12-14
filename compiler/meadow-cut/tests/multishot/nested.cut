@@ -1,0 +1,45 @@
+cut 0
+entry t:Main/main
+answer str
+
+effect t:Main/M { @many mm(unit) -> i64 }
+effect t:Main/N { ni(unit) -> i64 }
+effect t:Main/L { la(unit) -> i64 }
+
+def t:Main/show (n: i64; k: ptr) ! {} =
+  prim lt(n, 10;
+    μ̃ u: unit. prim div(n, 10; μ̃ q: i64. t:Main/show(q; μ̃ hi: str. prim mod(n, 10; μ̃ r: i64.
+      t:Main/digit(r; μ̃ d: str. prim concatStrings([hi, d]; k))))),
+    μ̃ u: unit. t:Main/digit(n; k))
+
+def t:Main/digit (d: i64; k: ptr) ! {} =
+  prim add(d, 1; μ̃ e: i64. prim stringSlice("0123456789", d, e; k))
+
+def t:Main/body (; k: ptr) ! {t:Main/M, t:Main/N, t:Main/L} =
+  perform t:Main/M.mm(unit; μ̃ m: i64. perform t:Main/N.ni(unit; μ̃ a: i64.
+    perform t:Main/L.la(unit; μ̃ c: i64. perform t:Main/N.ni(unit; μ̃ d: i64.
+      prim add(m, a; μ̃ s: i64. prim add(s, c; μ̃ t: i64. prim add(t, d; k)))))))
+
+def t:Main/inner (; k: ptr) ! {t:Main/M} =
+  handle {
+    t:Main/N.ni(u: unit; r: ptr, h: ptr) =>
+      <r | resume(1; μ̃ v: i64. prim mul(v, 2; h))>;
+    return(x: i64; h: ptr) => <x | h>
+  } in μ b.
+    handle {
+      t:Main/L.la(u: unit; r: ptr, h: ptr) =>
+        <r | resume(10; μ̃ v: i64. prim add(v, 5; h))>;
+      return(x: i64; h: ptr) => <x | h>
+    } in μ c. t:Main/body(; c)
+    ; b
+  ; k
+
+def t:Main/main (; k: ptr) ! {} =
+  handle {
+    t:Main/M.mm(u: unit; r: ptr, h: ptr) =>
+      <r | resume(2; μ̃ v: i64. prim mul(v, 1000; μ̃ a: i64.
+        <r | resume(3; μ̃ w: i64. prim add(a, w; μ̃ b: i64. prim mul(b, 1000; μ̃ c: i64.
+          <r | resume(4; μ̃ x: i64. prim add(c, x; h))>)))>))>;
+    return(x: i64; h: ptr) => <x | h>
+  } in μ b. t:Main/inner(; b)
+  ; μ̃ n: i64. t:Main/show(n; k)

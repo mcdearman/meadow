@@ -44,12 +44,42 @@
 //! is what makes a handler deep. An operation no entry answers is the
 //! runtime's, if the `native` table binds it, and an error if not.
 //!
-//! In a program where an operation is marked `@many`, every continuation
-//! is an object on the heap and a resumption is not checked to be called
-//! once: one called again goes on from the `perform` again, which is what
-//! such an operation wants.
+//! Between an operation marked `@many` and its handler, every continuation
+//! is an object on the heap ([`crate::grade`]), and a resumption is not
+//! checked to be called once: one called again goes on from the `perform`
+//! again, which is what such an operation wants.
 //!
-//! In any other program -- every one of Meadow's -- the continuation a
+//! ## The handlers running
+//!
+//! A resumption is more than the code that goes on. It is the handlers that
+//! code runs under as well, and where the value of each of them goes -- which
+//! may not be what it was when the operation was performed, if one has been
+//! resumed since. A `target` for each handler, set by every resumption of it,
+//! is one place shared by all the resumptions that go through that handler: an
+//! inner handler whose clause had gone on after resuming was left sending its
+//! value to the rest of that clause, and the outer operation resumed a second
+//! time did the clause's work twice.
+//!
+//! So such a handler has no `target`. The handlers running are a list of
+//! `#handling(which, to, below)`, innermost first, which is never changed:
+//! what changes is the one cell that holds it. A handler's entry on the
+//! evidence, `#evh(key, clause, cell, which, rest)`, names the cell and the
+//! handler. `handle` puts one more on the list. `perform` takes off those down
+//! to the handler it finds, whose clause is then outside them all; the
+//! resumption keeps them, and puts them back each time it is called, over
+//! whatever is running there, with the handler's own value going to the
+//! continuation it is called with. A body that ends takes its handler off.
+//! Nothing is copied but the entries of the handlers between a `perform` and
+//! its handler.
+//!
+//! An operation that cuts a segment off leaves the cells of the handlers on
+//! that segment as they are, and its resumption, called once, finds them so.
+//! That is why a handler on the heap inside one on a segment has a cell of
+//! its own.
+//!
+//! ## Segments
+//!
+//! In any other code -- all of Meadow's -- the continuation a
 //! call is made with to answer through is a **frame** (`Program::frames`),
 //! which the back ends keep on a stack: the native one, on Silo. So a
 //! handled body runs on a segment of the stack of its own (`Enter`), an
@@ -90,6 +120,44 @@ type R<T> = Result<T, String>;
 /// The name the evidence -- the handlers in scope -- is in scope by. No
 /// variable of Cut's is written so.
 const EV: &str = "#ev";
+
+/// A handler running, where continuations are on the heap -- which one, where
+/// its value goes, and those running around it -- and none: see the module
+/// docs, "The handlers running".
+const HANDLING: &str = "#handling";
+const NO_HANDLING: &str = "#handlingnone";
+
+/// What stops a program whose operation reaches a handler that is no longer
+/// running: what Silo says of one whose body was on a segment.
+pub(crate) const FINISHED: &str = "an effect was performed after its handler had finished: the function \
+                        performing it escaped the `handle` that answers it";
+
+/// What the evidence's entries are, for a general clause and for one
+/// [`tail_resumptive`], of a handler whose body is on a segment, or is not.
+fn entry_kinds(segmented: bool) -> (&'static str, &'static str) {
+    use meadow_rt::roles::evidence;
+    if segmented {
+        (evidence::ENTRY, evidence::TAIL)
+    } else {
+        (evidence::HEAP_ENTRY, evidence::HEAP_TAIL)
+    }
+}
+
+/// `first`, and then `rest`.
+fn joined(first: &[Name], rest: &[Name]) -> Vec<Name> {
+    first.iter().chain(rest).copied().collect()
+}
+
+/// A jump to `label` with `args`, each a name once.
+fn jump(label: Label, args: Vec<Name>) -> S {
+    S::Substitute(
+        args.clone(),
+        Box::new(Block {
+            params: args,
+            body: S::Jump(label),
+        }),
+    )
+}
 
 /// `p` as a program of AxCut, or why it is not one yet. What its entry
 /// answers is what the program answers: a machine that runs it has it back.
@@ -265,6 +333,7 @@ fn lowered_from(p: &Program, prints: bool) -> R<Lowered> {
         tails: false,
         lifted_base: 0,
         lifted: Vec::new(),
+        running_in: None,
         rep_vars: HashMap::new(),
         descs: HashSet::new(),
         params: HashMap::new(),
@@ -405,6 +474,8 @@ struct Lower {
     lifted_base: u32,
     /// Those definitions, in label order; `None` until each is written.
     lifted: Vec<Option<ax::Def>>,
+    /// The one of them [`Lower::running_in`] answers, once it is made.
+    running_in: Option<Label>,
     /// Each definition's parameters' representations, as written.
     params: HashMap<Symbol, Vec<Rep>>,
     /// How the `μ` about to be lowered as an argument is represented.
@@ -1239,189 +1310,23 @@ impl Lower {
         // Found: the entry, taken apart; a resumption made; the clause
         // entered with the arguments, the resumption, and what its handler's
         // value goes to now.
-        let (k2, clause, target, rest) = (
-            self.fresh(ax::Rep::Str),
-            self.fresh(ax::Rep::Ref),
-            self.fresh(ax::Rep::Ref),
-            self.fresh(ax::Rep::Ref),
-        );
-        let mut in_entry = vec![k2, clause, target, rest];
+        let segmented = self.segmented(&crate::grade::effect_of(op));
+        let (k2, clause) = (self.fresh(ax::Rep::Str), self.fresh(ax::Rep::Ref));
+        // What says which handler: its `target`, or the cell it runs in and
+        // which of those there it is.
+        let known: Vec<Name> = (0..if segmented { 1 } else { 2 })
+            .map(|_| self.fresh(ax::Rep::Ref))
+            .collect();
+        let rest = self.fresh(ax::Rep::Ref);
+        let mut in_entry = joined(&[k2, clause], &known);
+        in_entry.push(rest);
         in_entry.extend(params.iter().copied());
-        let resumption = self.fresh(ax::Rep::Ref);
-        let (v, after, unused, done) = (
-            self.fresh(resumed),
-            self.fresh(ax::Rep::Ref),
-            self.fresh(ax::Rep::Ref),
-            self.fresh(ax::Rep::Bits(desc::UNIT)),
-        );
-        // Called with a value and a continuation: that continuation is where
-        // the handler's value goes from now on, and the code that performed
-        // goes on with the value.
-        let now = self.fresh(ax::Rep::Ref);
-        let mut enter = vec![clause];
-        enter.extend(xs.iter().copied());
-        enter.extend([resumption, now]);
-        let enter_params = self.distinct(&enter);
-        let entered = if self.segmented(&crate::grade::effect_of(op)) {
-            // As `meadow_seq` has it: the operation's continuation is the
-            // frames between here and its handler, which `Detach` cuts off
-            // the stack and the resumption's `Reattach` puts back -- once,
-            // which the flag it is made with says.
-            let (flag, taken, seg) = (
-                self.fresh(ax::Rep::Bits(desc::UNIT)),
-                self.fresh(ax::Rep::Ref),
-                self.fresh(ax::Rep::Ref),
-            );
-            let (first, back) = (
-                self.fresh(ax::Rep::Bits(desc::BOOL)),
-                self.fresh(ax::Rep::Bits(desc::UNIT)),
-            );
-            let resume = vec![taken, kc, target, seg, v, after, unused];
-            let mut at_first = vec![first];
-            at_first.extend(resume.iter().copied());
-            let mut at_done = vec![done];
-            at_done.extend(at_first.iter().copied());
-            let mut at_back = vec![back];
-            at_back.extend(at_done.iter().copied());
-            let apply = Block {
-                params: resume,
-                body: S::Extern {
-                    op: Extern::Prim(Prim::TakeOnce),
-                    args: vec![taken],
-                    blocks: vec![Block {
-                        params: at_first.clone(),
-                        body: S::Extern {
-                            op: Extern::Branch,
-                            args: vec![first],
-                            blocks: vec![
-                                Block {
-                                    params: at_first.clone(),
-                                    body: S::Error("continuation resumed more than once"),
-                                },
-                                Block {
-                                    params: at_first,
-                                    body: S::Extern {
-                                        op: Extern::Prim(Prim::SetRef),
-                                        args: vec![target, after],
-                                        blocks: vec![Block {
-                                            params: at_done,
-                                            body: S::Extern {
-                                                op: Extern::Prim(Prim::Reattach),
-                                                args: vec![seg],
-                                                blocks: vec![Block {
-                                                    params: at_back,
-                                                    body: S::Substitute(
-                                                        vec![kc, v],
-                                                        Box::new(Block {
-                                                            params: vec![kc, v],
-                                                            body: S::Invoke(kc, 0),
-                                                        }),
-                                                    ),
-                                                }],
-                                            },
-                                        }],
-                                    },
-                                },
-                            ],
-                        },
-                    }],
-                },
-            };
-            let methods = self.function(apply)?;
-            let mut with_flag = in_entry.clone();
-            with_flag.insert(0, flag);
-            let mut with_taken = with_flag.clone();
-            with_taken.insert(0, taken);
-            let mut with_seg = with_taken.clone();
-            with_seg.insert(0, seg);
-            let mut with_resumption = with_seg.clone();
-            with_resumption.insert(0, resumption);
-            let mut with_now = with_resumption.clone();
-            with_now.insert(0, now);
-            S::Extern {
-                op: Extern::Lit(Lit::Unit),
-                args: Vec::new(),
-                blocks: vec![Block {
-                    params: with_flag,
-                    body: S::Extern {
-                        op: Extern::Prim(Prim::Once),
-                        args: vec![flag],
-                        blocks: vec![Block {
-                            params: with_taken,
-                            body: S::Extern {
-                                op: Extern::Prim(Prim::Detach),
-                                args: vec![target],
-                                blocks: vec![Block {
-                                    params: with_seg,
-                                    body: S::New {
-                                        name: resumption,
-                                        captures: vec![taken, kc, target, seg],
-                                        methods,
-                                        rest: Box::new(S::Extern {
-                                            op: Extern::Prim(Prim::GetRef),
-                                            args: vec![target],
-                                            blocks: vec![Block {
-                                                params: with_now,
-                                                body: S::Substitute(
-                                                    enter,
-                                                    Box::new(Block {
-                                                        params: enter_params,
-                                                        body: S::Invoke(clause, 0),
-                                                    }),
-                                                ),
-                                            }],
-                                        }),
-                                    },
-                                }],
-                            },
-                        }],
-                    },
-                }],
-            }
-        } else {
-            let apply = Block {
-                params: vec![kc, target, v, after, unused],
-                body: S::Extern {
-                    op: Extern::Prim(Prim::SetRef),
-                    args: vec![target, after],
-                    blocks: vec![Block {
-                        params: vec![done, kc, target, v, after, unused],
-                        body: S::Substitute(
-                            vec![kc, v],
-                            Box::new(Block {
-                                params: vec![kc, v],
-                                body: S::Invoke(kc, 0),
-                            }),
-                        ),
-                    }],
-                },
-            };
-            let methods = self.function(apply)?;
-            let mut with_resumption = in_entry.clone();
-            with_resumption.insert(0, resumption);
-            let mut with_now = with_resumption.clone();
-            with_now.insert(0, now);
-            S::New {
-                name: resumption,
-                captures: vec![kc, target],
-                methods,
-                rest: Box::new(S::Extern {
-                    op: Extern::Prim(Prim::GetRef),
-                    args: vec![target],
-                    blocks: vec![Block {
-                        params: with_now,
-                        body: S::Substitute(
-                            enter,
-                            Box::new(Block {
-                                params: enter_params,
-                                body: S::Invoke(clause, 0),
-                            }),
-                        ),
-                    }],
-                }),
-            }
+        let entered = match known[..] {
+            [cell, id] => self.taken_off(op, &xs, clause, [cell, id], kc, resumed, &in_entry)?,
+            _ => self.cut_off(&xs, clause, known[0], kc, resumed, &in_entry)?,
         };
-        let mut hits = vec![(meadow_rt::roles::evidence::ENTRY, entered)];
+        let (general, tail) = entry_kinds(segmented);
+        let mut hits = vec![(general, entered)];
         if self.tails {
             // A clause that only resumes, last (`tail_resumptive`): entered
             // here, with the arguments and, for its own continuation, where
@@ -1431,7 +1336,7 @@ impl Lower {
             enter.push(kc);
             let entered_with = self.distinct(&enter);
             hits.push((
-                meadow_rt::roles::evidence::TAIL,
+                tail,
                 S::Substitute(
                     enter,
                     Box::new(Block {
@@ -1444,10 +1349,12 @@ impl Lower {
         // An entry of either kind is looked at alike, and the next one looked
         // at if its key is not this operation's.
         let key = Lit::Sym(InternedString::from(op.to_string().as_str()));
-        let mut next = vec![rest];
-        next.extend(held.iter().copied());
-        next.push(kc);
-        let arms = hits
+        let onward = |rest: Name| {
+            let mut next = joined(&[rest], &held);
+            next.push(kc);
+            jump(label, next)
+        };
+        let mut arms: Vec<(Tag, Block)> = hits
             .into_iter()
             .map(|(kind, hit)| {
                 (
@@ -1460,13 +1367,7 @@ impl Lower {
                             blocks: vec![
                                 Block {
                                     params: in_entry.clone(),
-                                    body: S::Substitute(
-                                        next.clone(),
-                                        Box::new(Block {
-                                            params: next.clone(),
-                                            body: S::Jump(label),
-                                        }),
-                                    ),
+                                    body: onward(rest),
                                 },
                                 Block {
                                     params: in_entry.clone(),
@@ -1478,6 +1379,27 @@ impl Lower {
                 )
             })
             .collect();
+        // The entries of the handlers of the other kind, where the program has
+        // both: none is for an operation of this effect's, so each is passed.
+        if self.grades.heap_handlers && self.grades.segment_handlers {
+            let (general, tail) = entry_kinds(!segmented);
+            let mut fields = vec![self.fresh(ax::Rep::Str)];
+            fields.extend((0..if segmented { 4 } else { 3 }).map(|_| self.fresh(ax::Rep::Ref)));
+            let rest = fields[fields.len() - 1];
+            fields.extend(params.iter().copied());
+            for kind in [Some(general), self.tails.then_some(tail)]
+                .into_iter()
+                .flatten()
+            {
+                arms.push((
+                    self.tag_of(kind),
+                    Block {
+                        params: fields.clone(),
+                        body: onward(rest),
+                    },
+                ));
+            }
+        }
 
         // Not found: the runtime's, if it is one of its operations.
         let missing = match native {
@@ -1513,6 +1435,530 @@ impl Lower {
         ))
     }
 
+    /// The clause entered where the handler's body is on a segment: `target`
+    /// is the handler's `Ref`, `kc` where the operation's value goes, and
+    /// `in_entry` what is in scope.
+    fn cut_off(
+        &mut self,
+        xs: &[Name],
+        clause: Name,
+        target: Name,
+        kc: Name,
+        resumed: ax::Rep,
+        in_entry: &[Name],
+    ) -> R<S> {
+        let resumption = self.fresh(ax::Rep::Ref);
+        let (v, after, unused, done) = (
+            self.fresh(resumed),
+            self.fresh(ax::Rep::Ref),
+            self.fresh(ax::Rep::Ref),
+            self.fresh(ax::Rep::Bits(desc::UNIT)),
+        );
+        // Called with a value and a continuation: that continuation is where
+        // the handler's value goes from now on, and the code that performed
+        // goes on with the value.
+        let now = self.fresh(ax::Rep::Ref);
+        let mut enter = vec![clause];
+        enter.extend(xs.iter().copied());
+        enter.extend([resumption, now]);
+        let enter_params = self.distinct(&enter);
+        // As `meadow_seq` has it: the operation's continuation is the
+        // frames between here and its handler, which `Detach` cuts off
+        // the stack and the resumption's `Reattach` puts back -- once,
+        // which the flag it is made with says.
+        let (flag, taken, seg) = (
+            self.fresh(ax::Rep::Bits(desc::UNIT)),
+            self.fresh(ax::Rep::Ref),
+            self.fresh(ax::Rep::Ref),
+        );
+        let (first, back) = (
+            self.fresh(ax::Rep::Bits(desc::BOOL)),
+            self.fresh(ax::Rep::Bits(desc::UNIT)),
+        );
+        let resume = vec![taken, kc, target, seg, v, after, unused];
+        let mut at_first = vec![first];
+        at_first.extend(resume.iter().copied());
+        let mut at_done = vec![done];
+        at_done.extend(at_first.iter().copied());
+        let mut at_back = vec![back];
+        at_back.extend(at_done.iter().copied());
+        let apply = Block {
+            params: resume,
+            body: S::Extern {
+                op: Extern::Prim(Prim::TakeOnce),
+                args: vec![taken],
+                blocks: vec![Block {
+                    params: at_first.clone(),
+                    body: S::Extern {
+                        op: Extern::Branch,
+                        args: vec![first],
+                        blocks: vec![
+                            Block {
+                                params: at_first.clone(),
+                                body: S::Error("continuation resumed more than once"),
+                            },
+                            Block {
+                                params: at_first,
+                                body: S::Extern {
+                                    op: Extern::Prim(Prim::SetRef),
+                                    args: vec![target, after],
+                                    blocks: vec![Block {
+                                        params: at_done,
+                                        body: S::Extern {
+                                            op: Extern::Prim(Prim::Reattach),
+                                            args: vec![seg],
+                                            blocks: vec![Block {
+                                                params: at_back,
+                                                body: S::Substitute(
+                                                    vec![kc, v],
+                                                    Box::new(Block {
+                                                        params: vec![kc, v],
+                                                        body: S::Invoke(kc, 0),
+                                                    }),
+                                                ),
+                                            }],
+                                        },
+                                    }],
+                                },
+                            },
+                        ],
+                    },
+                }],
+            },
+        };
+        let methods = self.function(apply)?;
+        let mut with_flag = in_entry.to_vec();
+        with_flag.insert(0, flag);
+        let mut with_taken = with_flag.clone();
+        with_taken.insert(0, taken);
+        let mut with_seg = with_taken.clone();
+        with_seg.insert(0, seg);
+        let mut with_resumption = with_seg.clone();
+        with_resumption.insert(0, resumption);
+        let mut with_now = with_resumption.clone();
+        with_now.insert(0, now);
+        Ok(S::Extern {
+            op: Extern::Lit(Lit::Unit),
+            args: Vec::new(),
+            blocks: vec![Block {
+                params: with_flag,
+                body: S::Extern {
+                    op: Extern::Prim(Prim::Once),
+                    args: vec![flag],
+                    blocks: vec![Block {
+                        params: with_taken,
+                        body: S::Extern {
+                            op: Extern::Prim(Prim::Detach),
+                            args: vec![target],
+                            blocks: vec![Block {
+                                params: with_seg,
+                                body: S::New {
+                                    name: resumption,
+                                    captures: vec![taken, kc, target, seg],
+                                    methods,
+                                    rest: Box::new(S::Extern {
+                                        op: Extern::Prim(Prim::GetRef),
+                                        args: vec![target],
+                                        blocks: vec![Block {
+                                            params: with_now,
+                                            body: S::Substitute(
+                                                enter,
+                                                Box::new(Block {
+                                                    params: enter_params,
+                                                    body: S::Invoke(clause, 0),
+                                                }),
+                                            ),
+                                        }],
+                                    }),
+                                },
+                            }],
+                        },
+                    }],
+                },
+            }],
+        })
+    }
+
+    /// The clause entered where every continuation between here and the
+    /// handler is on the heap: the handlers running between are taken off the
+    /// ones running (the module docs, "The handlers running") and kept by the
+    /// resumption, which puts them back each time it is called. `cell` is
+    /// where the handlers running are, and `id` which of them this is.
+    #[allow(clippy::too_many_arguments)]
+    fn taken_off(
+        &mut self,
+        op: &Symbol,
+        xs: &[Name],
+        clause: Name,
+        [cell, id]: [Name; 2],
+        kc: Name,
+        resumed: ax::Rep,
+        in_entry: &[Name],
+    ) -> R<S> {
+        let v = self.fresh(resumed);
+        let refs: [Name; 15] = std::array::from_fn(|_| self.fresh(ax::Rep::Ref));
+        let [
+            taken,
+            on,
+            h,
+            to,
+            more,
+            with,
+            after,
+            unused,
+            now,
+            under,
+            left,
+            below,
+            resumption,
+            all,
+            nothing,
+        ] = refs;
+        let set = self.fresh(ax::Rep::Bits(desc::UNIT));
+        let (running, none) = (self.tag_of(HANDLING), self.tag_of(NO_HANDLING));
+        let handling = |name: Name, fields: Vec<Name>, rest: S| S::Let {
+            name,
+            tag: running,
+            ctor: InternedString::from(HANDLING),
+            fields,
+            rest: Box::new(rest),
+        };
+
+        // Putting them back: `taken`, outermost first, onto `on`; and then
+        // the code that performed goes on with the value.
+        let back = self.lift();
+        let params = vec![taken, on, cell, kc, v];
+        let body = S::Switch {
+            scrutinee: taken,
+            arms: vec![(
+                running,
+                Block {
+                    params: joined(&[h, to, more], &params),
+                    body: handling(
+                        with,
+                        vec![h, to, on],
+                        jump(back, vec![more, with, cell, kc, v]),
+                    ),
+                },
+            )],
+            default: Box::new(Block {
+                params: params.clone(),
+                body: S::Extern {
+                    op: Extern::Prim(Prim::SetRef),
+                    args: vec![cell, on],
+                    blocks: vec![Block {
+                        params: joined(&[set], &params),
+                        body: S::Substitute(
+                            vec![kc, v],
+                            Box::new(Block {
+                                params: vec![kc, v],
+                                body: S::Invoke(kc, 0),
+                            }),
+                        ),
+                    }],
+                },
+            }),
+        };
+        self.write_lifted(ax::Def {
+            label: back,
+            name: InternedString::from(format!("#resume {op}").as_str()),
+            module: InternedString::from(""),
+            block: Block { params, body },
+        });
+
+        // The resumption: called with a value and a continuation, the handler
+        // is running again, over whatever is now, and its value goes to that
+        // continuation.
+        let resume = vec![kc, taken, cell, id, v, after, unused];
+        let methods = self.function(Block {
+            params: resume.clone(),
+            body: S::Extern {
+                op: Extern::Prim(Prim::GetRef),
+                args: vec![cell],
+                blocks: vec![Block {
+                    params: joined(&[now], &resume),
+                    body: handling(
+                        under,
+                        vec![id, after, now],
+                        jump(back, vec![taken, under, cell, kc, v]),
+                    ),
+                }],
+            },
+        })?;
+
+        // Taking them off: what is `left` of the ones running, and those
+        // `taken` from it so far, until the handler is the one at hand.
+        let off = self.lift();
+        let held = Self::once(xs);
+        let with_held = |first: [Name; 5]| {
+            let mut all = joined(&first, &held);
+            all.push(kc);
+            all
+        };
+        let params = with_held([left, taken, cell, id, clause]);
+        let in_one = joined(&[h, to, below], &params);
+        let mut enter = joined(&[clause], xs);
+        enter.extend([resumption, to]);
+        let entered = self.distinct(&enter);
+        let body = S::Switch {
+            scrutinee: left,
+            arms: vec![(
+                running,
+                Block {
+                    params: in_one.clone(),
+                    body: S::Extern {
+                        op: Extern::BranchPrim(Prim::Eq),
+                        args: vec![h, id],
+                        blocks: vec![
+                            Block {
+                                params: in_one.clone(),
+                                body: handling(
+                                    with,
+                                    vec![h, to, taken],
+                                    jump(off, with_held([below, with, cell, id, clause])),
+                                ),
+                            },
+                            Block {
+                                params: in_one.clone(),
+                                body: S::Extern {
+                                    op: Extern::Prim(Prim::SetRef),
+                                    args: vec![cell, below],
+                                    blocks: vec![Block {
+                                        params: joined(&[set], &in_one),
+                                        body: S::New {
+                                            name: resumption,
+                                            captures: vec![kc, taken, cell, id],
+                                            methods,
+                                            rest: Box::new(S::Substitute(
+                                                enter,
+                                                Box::new(Block {
+                                                    params: entered,
+                                                    body: S::Invoke(clause, 0),
+                                                }),
+                                            )),
+                                        },
+                                    }],
+                                },
+                            },
+                        ],
+                    },
+                },
+            )],
+            default: Box::new(Block {
+                params: params.clone(),
+                body: S::Error(FINISHED),
+            }),
+        };
+        self.write_lifted(ax::Def {
+            label: off,
+            name: InternedString::from(format!("#suspend {op}").as_str()),
+            module: InternedString::from(""),
+            block: Block { params, body },
+        });
+
+        Ok(S::Extern {
+            op: Extern::Prim(Prim::GetRef),
+            args: vec![cell],
+            blocks: vec![Block {
+                params: joined(&[all], in_entry),
+                body: S::Let {
+                    name: nothing,
+                    tag: none,
+                    ctor: InternedString::from(NO_HANDLING),
+                    fields: Vec::new(),
+                    rest: Box::new(jump(off, with_held([all, nothing, cell, id, clause]))),
+                },
+            }],
+        })
+    }
+
+    /// The definition a handler asks for the cell the handlers running are
+    /// kept in, made the first time one does: given the evidence, it answers
+    /// the cell of the handler around, where that one's continuations are on
+    /// the heap too, or a new one holding none. Where the handler around has
+    /// its body on a segment, nothing is shared with those further out: an
+    /// operation of its takes the segment, and what this one's cell holds
+    /// goes with it.
+    fn running_in(&mut self) -> Label {
+        if let Some(label) = self.running_in {
+            return label;
+        }
+        let label = self.lift();
+        self.running_in = Some(label);
+        let key = self.fresh(ax::Rep::Str);
+        let refs: [Name; 8] = std::array::from_fn(|_| self.fresh(ax::Rep::Ref));
+        let [ev, k, clause, cell, id, rest, nothing, new] = refs;
+        self.out.returns.insert(k);
+        let params = vec![ev, k];
+        let give = |cell: Name| {
+            S::Substitute(
+                vec![k, cell],
+                Box::new(Block {
+                    params: vec![k, cell],
+                    body: S::Invoke(k, 0),
+                }),
+            )
+        };
+        let (general, tail) = entry_kinds(false);
+        let mut arms = Vec::new();
+        for kind in [Some(general), self.tails.then_some(tail)]
+            .into_iter()
+            .flatten()
+        {
+            arms.push((
+                self.tag_of(kind),
+                Block {
+                    params: joined(&[key, clause, cell, id, rest], &params),
+                    body: give(cell),
+                },
+            ));
+        }
+        let body = S::Switch {
+            scrutinee: ev,
+            arms,
+            default: Box::new(Block {
+                params: params.clone(),
+                body: S::Let {
+                    name: nothing,
+                    tag: self.tag_of(NO_HANDLING),
+                    ctor: InternedString::from(NO_HANDLING),
+                    fields: Vec::new(),
+                    rest: Box::new(S::Extern {
+                        op: Extern::Prim(Prim::NewRef),
+                        args: vec![nothing],
+                        blocks: vec![Block {
+                            params: vec![new, nothing, ev, k],
+                            body: give(new),
+                        }],
+                    }),
+                },
+            }),
+        };
+        self.write_lifted(ax::Def {
+            label,
+            name: InternedString::from("#handlers"),
+            module: InternedString::from(""),
+            block: Block { params, body },
+        });
+        label
+    }
+
+    /// A handler whose body's continuations are on the heap, set running: the
+    /// cell the handlers running are kept in, and a `Ref` that says which of
+    /// them this is, and holds nothing. `kc` is where its value goes, and
+    /// `outer` the evidence around it.
+    fn run_under(
+        &mut self,
+        kc: Name,
+        outer: Name,
+        sc: &mut Scope,
+        steps: &mut Vec<Step>,
+    ) -> Vec<Name> {
+        let label = self.running_in();
+        let (asks, cell) = (self.fresh(ax::Rep::Ref), self.fresh(ax::Rep::Ref));
+        self.out.continuations.insert(asks);
+        let captures = sc.env.clone();
+        sc.env.push(cell);
+        let ask = jump(label, vec![outer, asks]);
+        steps.push(Step::Mu(asks, captures, sc.env.clone(), ask));
+        let unit = ax::Rep::Bits(desc::UNIT);
+        let (u, id) = (self.fresh(unit), self.fresh(ax::Rep::Ref));
+        let (now, with) = (self.fresh(ax::Rep::Ref), self.fresh(ax::Rep::Ref));
+        let set = self.fresh(unit);
+        let mut made = |n: Name, op: Extern, args: Vec<Name>| {
+            sc.push(n);
+            steps.push(Step::Extern(op, args, sc.env.clone()));
+        };
+        made(u, Extern::Lit(Lit::Unit), Vec::new());
+        made(id, Extern::Prim(Prim::NewRef), vec![u]);
+        made(now, Extern::Prim(Prim::GetRef), vec![cell]);
+        sc.push(with);
+        steps.push(Step::Let(
+            with,
+            self.tag_of(HANDLING),
+            InternedString::from(HANDLING),
+            vec![id, kc, now],
+        ));
+        sc.push(set);
+        steps.push(Step::Extern(
+            Extern::Prim(Prim::SetRef),
+            vec![cell, with],
+            sc.env.clone(),
+        ));
+        vec![cell, id]
+    }
+
+    /// The value a handled body ends with, where its continuations are on the
+    /// heap: the handler `id` is taken off the ones running, with any a jump
+    /// out of them left above it, and `body`, its `return` clause, is run with
+    /// `to` where its value goes: what it has in scope is `to`, and `params`.
+    fn return_past(&mut self, [cell, id]: [Name; 2], to: Name, params: &[Name], body: S) -> S {
+        let label = self.lift();
+        let refs: [Name; 3] = std::array::from_fn(|_| self.fresh(ax::Rep::Ref));
+        let [left, h, below] = refs;
+        let set = self.fresh(ax::Rep::Bits(desc::UNIT));
+        let with_left = joined(&[left], params);
+        let in_one = joined(&[h, to, below], &with_left);
+        let given = joined(&[to], params);
+        let search = S::Switch {
+            scrutinee: left,
+            arms: vec![(
+                self.tag_of(HANDLING),
+                Block {
+                    params: in_one.clone(),
+                    body: S::Extern {
+                        op: Extern::BranchPrim(Prim::Eq),
+                        args: vec![h, id],
+                        blocks: vec![
+                            Block {
+                                params: in_one.clone(),
+                                body: jump(label, joined(&[below], params)),
+                            },
+                            Block {
+                                params: in_one.clone(),
+                                body: S::Extern {
+                                    op: Extern::Prim(Prim::SetRef),
+                                    args: vec![cell, below],
+                                    blocks: vec![Block {
+                                        params: joined(&[set], &in_one),
+                                        body: S::Substitute(
+                                            given.clone(),
+                                            Box::new(Block {
+                                                params: given,
+                                                body,
+                                            }),
+                                        ),
+                                    }],
+                                },
+                            },
+                        ],
+                    },
+                },
+            )],
+            default: Box::new(Block {
+                params: with_left.clone(),
+                body: S::Error(FINISHED),
+            }),
+        };
+        self.write_lifted(ax::Def {
+            label,
+            name: InternedString::from("#return"),
+            module: InternedString::from(""),
+            block: Block {
+                params: with_left.clone(),
+                body: search,
+            },
+        });
+        S::Extern {
+            op: Extern::Prim(Prim::GetRef),
+            args: vec![cell],
+            blocks: vec![Block {
+                params: with_left.clone(),
+                body: jump(label, with_left),
+            }],
+        }
+    }
+
     /// A label for a definition made while lowering another, which is
     /// written after everything else once [`Lower::write_lifted`] is given it.
     fn lift(&mut self) -> Label {
@@ -1535,19 +1981,20 @@ impl Lower {
         // beside one are heap too, so every `perform` of them agrees.
         let segmented = self.base.is_some() && !self.grades.heap_handle(h);
         let kc = self.reify_as(&h.cont, sc, steps, segmented && self.framing("handle"))?;
-        // Where the handler's value goes, which a resumption changes.
-        let target = self.fresh(ax::Rep::Ref);
-        sc.push(target);
-        steps.push(Step::Extern(
-            Extern::Prim(Prim::NewRef),
-            vec![kc],
-            sc.env.clone(),
-        ));
-        // The handled body on a segment of the stack of its own, which an
-        // operation that captures its continuation cuts off whole
-        // (`docs/SILO.md`, "Effects: stack segments"). With every
-        // continuation on the heap there is nothing on the stack to cut.
-        if segmented {
+        // What its entries on the evidence, and its `return` clause, know it by.
+        let known = if segmented {
+            // Where the handler's value goes, which a resumption changes.
+            let target = self.fresh(ax::Rep::Ref);
+            sc.push(target);
+            steps.push(Step::Extern(
+                Extern::Prim(Prim::NewRef),
+                vec![kc],
+                sc.env.clone(),
+            ));
+            // The handled body on a segment of the stack of its own, which an
+            // operation that captures its continuation cuts off whole
+            // (`docs/SILO.md`, "Effects: stack segments"). With every
+            // continuation on the heap there is nothing on the stack to cut.
             let entered = self.fresh(ax::Rep::Bits(desc::UNIT));
             sc.push(entered);
             steps.push(Step::Extern(
@@ -1555,8 +2002,12 @@ impl Lower {
                 vec![target],
                 sc.env.clone(),
             ));
-        }
-        self.tag_of(meadow_rt::roles::evidence::ENTRY);
+            vec![target]
+        } else {
+            self.run_under(kc, outer, sc, steps)
+        };
+        let (general, tail_entry) = entry_kinds(segmented);
+        self.tag_of(general);
         let mut ev = outer;
         for c in &h.clauses {
             // A clause that only resumes, last, is entered where its
@@ -1564,12 +2015,8 @@ impl Lower {
             // own and no resumption at all: its entry says so.
             let tail = tail_resumptive(c);
             let (body, conts, entry) = match &tail {
-                Some(body) => (body, vec![&c.cont], meadow_rt::roles::evidence::TAIL),
-                None => (
-                    &c.body,
-                    vec![&c.resumption, &c.cont],
-                    meadow_rt::roles::evidence::ENTRY,
-                ),
+                Some(body) => (body, vec![&c.cont], tail_entry),
+                None => (&c.body, vec![&c.resumption, &c.cont], general),
             };
             // The clause: an object of what it mentions from around the
             // handler, the evidence outside it among that.
@@ -1620,11 +2067,13 @@ impl Lower {
             ));
             let pushed = self.fresh(ax::Rep::Ref);
             let entry_tag = self.tag_of(entry);
+            let mut fields = joined(&[key, clause], &known);
+            fields.push(ev);
             steps.push(Step::Let(
                 pushed,
                 entry_tag,
                 InternedString::from(entry),
-                vec![key, clause, target, ev],
+                fields,
             ));
             sc.push(pushed);
             ev = pushed;
@@ -1638,8 +2087,10 @@ impl Lower {
         let mut outside = sc.clone();
         outside.vars.insert(EV.to_string(), outer);
         let mut captures = free.among(&outside);
-        if !captures.contains(&target) {
-            captures.push(target);
+        for n in &known {
+            if !captures.contains(n) {
+                captures.push(*n);
+            }
         }
         let value = self.fresh(self.rep(&x.rep)?);
         self.called(value, &x.name);
@@ -1655,14 +2106,17 @@ impl Lower {
         let returned_params = inner.env.clone();
         inner.push(now);
         inner.vars.insert(k.clone(), now);
-        let after = inner.env.clone();
-        let returned = S::Extern {
-            op: Extern::Prim(Prim::GetRef),
-            args: vec![target],
-            blocks: vec![Block {
-                params: after,
-                body: self.statement(ret, &inner)?,
-            }],
+        let body = self.statement(ret, &inner)?;
+        let returned = match known[..] {
+            [cell, id] => self.return_past([cell, id], now, &returned_params, body),
+            _ => S::Extern {
+                op: Extern::Prim(Prim::GetRef),
+                args: vec![known[0]],
+                blocks: vec![Block {
+                    params: inner.env.clone(),
+                    body,
+                }],
+            },
         };
         let answers = self.fresh(ax::Rep::Ref);
         self.out.continuations.insert(answers);
@@ -2389,6 +2843,12 @@ fn tail_resumptive(c: &Clause) -> Option<Statement> {
         return None;
     }
     tail_of(&c.body, names)
+}
+
+/// Whether `c` is one [`tail_resumptive`] takes: entered where its operation
+/// is performed, whether or not its handler is running.
+pub(crate) fn only_resumes(c: &Clause) -> bool {
+    tail_resumptive(c).is_some()
 }
 
 /// [`tail_resumptive`]'s walk of `s`, for the resumption `r` and the

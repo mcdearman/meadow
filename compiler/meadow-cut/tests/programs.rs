@@ -1139,6 +1139,124 @@ fn an_effect_resumed_twice_keeps_on_the_heap_only_the_code_that_can_reach_it() {
     }
 }
 
+/// The programs of `multishot/`, and what each answers, worked by hand. In
+/// each, `mm` is resumed more than once, and a handler inside its own has a
+/// clause that goes on after resuming: what that handler's value goes to is
+/// then not what it was when `mm` was performed, and has to be again each
+/// time `mm` is resumed. They are run on Glade and Silo by
+/// `buildtools/meadow/tests/driver.rs`.
+const MULTISHOT: [(&str, &str); 6] = [
+    // (2 + 1) * 2, and (3 + 1) * 2.
+    (include_str!("multishot/inner.cut"), "6008"),
+    // Resumed three times, with two handlers inside: for each `m`,
+    // ((m + 1 + 10 + 1) + 5) * 2 * 2 -- 76, 80 and 84.
+    (include_str!("multishot/nested.cut"), "76080084"),
+    // The inner clause builds a string of what it is answered.
+    (include_str!("multishot/allocating.cut"), "<2n><3n><4n>"),
+    // The resumption is the handler's answer, and is called three times once
+    // that handler is done: (1 + m + 1) * 2 * 2, for 2, 3 and 2.
+    (include_str!("multishot/stored.cut"), "16020016"),
+    // The resumption is called by the code it goes on from, so both handlers
+    // run inside themselves: the inside answers (5 + 1) * 2 = 12, and the
+    // outside goes on to (12 * 10 + 1 + 1) * 2 * 2 + 1000.
+    (include_str!("multishot/within.cut"), "1488"),
+    // `ask` is handled outside `mm`, on a segment, and performed between the
+    // two: (2 + 10 + 1) * 2 and (3 + 10 + 1) * 2, and 100000 for each `ask`.
+    (include_str!("multishot/around.cut"), "226028"),
+];
+
+#[test]
+fn an_operation_resumed_again_finds_the_handlers_inside_its_own_as_they_were() {
+    for (text, answer) in MULTISHOT {
+        assert_eq!(runs(text).output, answer, "{text}");
+        // And where nothing says what the code performs, so that all of it is
+        // on the heap.
+        let unsaid: Vec<String> = text
+            .lines()
+            .map(|l| match l.split_once(" ! {") {
+                Some((before, _)) => format!("{before} ="),
+                None => l.to_string(),
+            })
+            .collect();
+        assert_eq!(runs(&unsaid.join("\n")).output, answer, "no rows: {text}");
+    }
+}
+
+/// What an operation is told that reaches a handler which has finished. A
+/// resumption of a handler inside keeps the evidence of those outside, and
+/// may be called once they are gone: the clause has then no value of its
+/// handler's to go on to, and entered all the same it went on to what came
+/// after the `handle` a second time. One that only resumes has no need of it.
+#[test]
+fn an_operation_whose_handler_has_finished_stops_the_program() {
+    let program = |clause: &str| {
+        format!(
+            "cut 0
+entry t:Main/main
+answer str
+
+data t:Main/Step {{ Done(i64); More(ptr) }}
+
+effect t:Main/M {{ @many mm(unit) -> i64 }}
+effect t:Main/N {{ ni(unit) -> i64 }}
+
+def t:Main/main (; k: ptr) =
+  handle {{
+    t:Main/M.mm(u: unit; r: ptr, h: ptr) => {clause};
+    return(x: ptr; h: ptr) => <x | h>
+  }} in μ b.
+    handle {{
+      t:Main/N.ni(u: unit; r: ptr, h: ptr) => <t:Main/Step.More(r) | h>;
+      return(x: i64; h: ptr) => <t:Main/Step.Done(x) | h>
+    }} in μ c.
+      perform t:Main/N.ni(unit; μ̃ n: i64. perform t:Main/M.mm(unit; μ̃ m: i64.
+        prim add(n, m; c)))
+    ; b
+  ; case {{
+      t:Main/Step.Done(n: i64) => <\"went on again\" | k>;
+      t:Main/Step.More(r: ptr) => <r | apply(5; case {{
+        t:Main/Step.Done(n: i64) =>
+          prim eq(n, 7; μ̃ u: unit. <\"no\" | k>, μ̃ u: unit. <\"yes\" | k>);
+        t:Main/Step.More(s: ptr) => <\"more\" | k>
+      }})>
+    }}
+"
+        )
+    };
+    assert_eq!(runs(&program("<r | resume(2; h)>")).output, "yes");
+    let text = program("<r | resume(2; μ̃ s: ptr. <s | h>)>");
+    let why = "an effect was performed after its handler had finished";
+    assert!(fails(&text).starts_with(why), "{}", fails(&text));
+    let lowered = meadow_cut::lower::lower(&parse(&text).unwrap()).unwrap();
+    match meadow_axcut::machine::Machine::run(&lowered, 1_000_000) {
+        Err(e) => assert!(e.msg.starts_with(why), "{}", e.msg),
+        Ok(v) => panic!("answered {v}"),
+    }
+}
+
+/// A program no operation of which may be resumed twice pays nothing for one
+/// that may: each handler's value goes to what its `target` holds, and there
+/// is no list of the handlers running to keep.
+#[test]
+fn only_a_program_that_resumes_twice_keeps_the_handlers_running() {
+    use meadow_rt::roles::evidence;
+    let kinds = |text: &str| {
+        let p = meadow_cut::lower::lower(&parse(text).unwrap()).unwrap();
+        let has = |name: &str| p.tags.keys().any(|c| &**c == name);
+        (
+            has(evidence::ENTRY),
+            has(evidence::HEAP_ENTRY),
+            has("#handling"),
+        )
+    };
+    let inner = include_str!("multishot/inner.cut");
+    assert_eq!(kinds(inner), (false, true, true));
+    assert_eq!(kinds(&inner.replace("@many ", "")), (true, false, false));
+    // Both kinds, of two handlers.
+    let around = include_str!("multishot/around.cut");
+    assert_eq!(kinds(around), (true, true, true));
+}
+
 #[test]
 fn a_perform_searches_the_evidence_making_nothing() {
     // Each `perform` is lowered to a search of its own, which compares keys

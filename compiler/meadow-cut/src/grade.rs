@@ -79,6 +79,10 @@ pub struct Grades {
     /// Whether a heap effect has no `@many` operation: one an `Effect`
     /// variable may stand for.
     heap_once: bool,
+    /// Whether a handler of the program's handles a heap effect, and whether
+    /// one does not: what kinds of entry its evidence may have.
+    pub heap_handlers: bool,
+    pub segment_handlers: bool,
 }
 
 /// The effect an operation is of: `E` of `E.op`.
@@ -107,6 +111,8 @@ impl Grades {
         let mut g = Grades {
             heap: many.clone(),
             heap_once: false,
+            heap_handlers: false,
+            segment_handlers: false,
         };
         // Until nothing more is heap: each handler that handles a heap effect,
         // or whose body can perform one it does not, makes all it handles so.
@@ -125,6 +131,11 @@ impl Grades {
             if !grew {
                 break;
             }
+        }
+        for (handled, _) in &handles {
+            let heap = handled.iter().any(|e| g.heap.contains(e));
+            g.heap_handlers |= heap;
+            g.segment_handlers |= !heap;
         }
         g
     }

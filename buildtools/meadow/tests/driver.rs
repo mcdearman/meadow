@@ -932,6 +932,68 @@ fn an_effect_resumed_twice_runs_beside_code_of_frames_on_silo() {
     }
 }
 
+/// An operation resumed more than once, through a handler inside its own whose
+/// clause goes on after resuming, answers the same on each engine as in the
+/// reference interpreter (`meadow-cut`'s tests say how each answer comes): the
+/// second time, the inner handler's value went to what the first time had
+/// left it going to, and its clause's work was done twice. Glade runs them
+/// with a nursery that fills often, since what a resumption keeps of the
+/// handlers it goes through is on the heap, and Silo lets go of all of it.
+#[test]
+fn an_operation_resumed_again_answers_the_same_on_glade_and_silo() {
+    let dir = scratch("multishot");
+    let programs = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../compiler/meadow-cut/tests/multishot"
+    );
+    let engines: [(&[&str], &[(&str, &str)]); 4] = [
+        (
+            &["--backend", "vm"],
+            &[("MEADOW_GC_NURSERY", "512"), ("MEADOW_GC_VERIFY", "1")],
+        ),
+        (
+            &["--backend", "jit"],
+            &[("MEADOW_GC_NURSERY", "512"), ("MEADOW_JIT_THRESHOLD", "1")],
+        ),
+        (&["--runtime", "silo"], &[("MEADOW_SILO_LEAKS", "1")]),
+        (&["--runtime", "silo", "-O0"], &[]),
+    ];
+    for (name, answer) in [
+        ("inner", "6008"),
+        ("nested", "76080084"),
+        ("allocating", "<2n><3n><4n>"),
+        ("stored", "16020016"),
+        ("within", "1488"),
+        ("around", "226028"),
+    ] {
+        let file = format!("{name}.cut");
+        std::fs::copy(format!("{programs}/{file}"), dir.join(&file)).unwrap();
+        for (engine, vars) in &engines {
+            let out = Command::new(env!("CARGO_BIN_EXE_meadow"))
+                .current_dir(&dir)
+                .arg("cut")
+                .args(*engine)
+                .arg(&file)
+                .envs(vars.iter().copied())
+                .output()
+                .expect("the meadow binary runs");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{name} {engine:?}: {err}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                answer,
+                "{name} {engine:?}"
+            );
+            if vars.iter().any(|(v, _)| *v == "MEADOW_SILO_LEAKS") {
+                assert!(
+                    err.contains("aot: 0 blocks live at exit"),
+                    "{name} {engine:?}: {err}"
+                );
+            }
+        }
+    }
+}
+
 /// A handler in a loop, whose clause resumes as its last act, on Silo, for
 /// longer than a stack that grew with each operation would last. Two ways it
 /// grew: Cut's `perform` held its continuation in the search's objects, so it

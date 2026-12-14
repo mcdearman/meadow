@@ -147,6 +147,13 @@ pub mod evidence {
     /// An entry for a tail-resumptive clause -- `op x k -> k e` -- whose
     /// object takes the argument and the performing code's own continuation.
     pub const TAIL: &str = "#evt";
+    /// [`ENTRY`] for a handler whose body keeps its continuations on the heap,
+    /// where an operation may be resumed more than once: `#evh(key, clause,
+    /// cell, handler, rest)`. What the two it has for a `target` are,
+    /// `meadow_cut::lower` says.
+    pub const HEAP_ENTRY: &str = "#evh";
+    /// [`TAIL`] for such a handler, with the fields of [`HEAP_ENTRY`].
+    pub const HEAP_TAIL: &str = "#evht";
     /// No handlers: an object, so that evidence is always a reference.
     pub const NONE: &str = "#evnone";
 }

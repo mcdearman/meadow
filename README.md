@@ -34,6 +34,12 @@ it. (Take `meadowup-aarch64.exe` on an ARM machine.)
 curl -fsSL https://raw.githubusercontent.com/meadow-lang/meadow/master/scripts/meadowup-init.sh | sh
 ```
 
+On Linux the builds, for x86-64 and arm64, need glibc 2.35 or later: Ubuntu
+22.04, Debian 12, and what came after them. On an older system, build from a
+checkout with `scripts/install.sh`. A package built for the Silo runtime
+(`--runtime silo`) wants clang 15 or later, and `clang` on Ubuntu 22.04 and
+Debian 12 is 14: install `clang-15` and set `MEADOW_CLANG=clang-15`.
+
 On Android, run that in [Termux](https://termux.dev): it notices it is on
 Android and takes the build linked against Android's own C library. The REPL and
 `meadow run` need nothing else; a `--release` build links a native executable,
@@ -899,6 +905,13 @@ To cut a release:
    build failed. `meadow --version` from MeadowBoot is what the Rust back end
    beside it was built to say, so `meadowboot.yml` is given the channel, the
    day and the commit, as `release.yml`'s own builds are.
+
+   The Linux builds are made in a container of Ubuntu 22.04, so that they run
+   on any glibc from its 2.35 on: an executable asks for the glibc it was
+   linked with, and one linked on the runner would leave out every system
+   older than whatever the runner has become. `scripts/glibc-floor.sh` fails
+   a build that asks for more. A pull request that changes `release.yml` or
+   `meadowboot.yml` runs all these builds, and cannot publish them.
 
 4. Set the next minor version in the manifests on `master`, so that the
    nightlies after a release are builds of the version they are working

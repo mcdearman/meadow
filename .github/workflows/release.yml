@@ -17,13 +17,22 @@
 # builds and publishes them itself, under the tag `nightly`.
 #
 # A manual run builds everything and leaves the archives as workflow artifacts
-# without publishing.
+# without publishing. So does a pull request that changes how releases are
+# built, since the next thing to run these builds is a nightly, which a broken
+# one stops. Nothing it runs can publish: `release`, and `publish` in
+# `meadowboot.yml`, want a tag and are the only jobs given a token that can
+# write, and no job is given a secret.
 
 name: release
 
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - ".github/workflows/meadowboot.yml"
+      - "scripts/glibc-floor.sh"
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -48,8 +57,9 @@ env:
   MEADOW_BUILD_DATE: ${{ inputs.date }}
   MEADOW_COMMIT: ${{ inputs.commit }}
 
+# To read only. The jobs that publish ask for more, themselves.
 permissions:
-  contents: write
+  contents: read
   statuses: read
 
 jobs:
@@ -65,13 +75,19 @@ jobs:
       # The commit a release is cut from, or a nightly built from, has usually
       # had the suite run on it before it was pushed, and says so: see
       # `scripts/checked-elsewhere.sh`. Then only what a tag adds is checked
-      # here -- that it agrees with the manifests.
+      # here -- that it agrees with the manifests. A pull request's are
+      # `ci.yml`'s to run, and it does.
       - name: Was this commit checked already?
         id: checked
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/checked-elsewhere.sh "${{ github.repository }}" "${{ github.sha }}" | tee -a "$GITHUB_OUTPUT"
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            bash scripts/checked-elsewhere.sh "${{ github.repository }}" "${{ github.sha }}" | tee -a "$GITHUB_OUTPUT"
+          fi
       - name: Install Rust
         if: steps.checked.outputs.skip != 'true'
         run: rustup update stable
@@ -109,6 +125,7 @@ jobs:
     name: ${{ matrix.target }}
     needs: checks
     runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
     # A target marked experimental that fails does not hold up the release for
     # every other platform: `release` needs this job, and one red leg of the
     # matrix would otherwise skip it.
@@ -117,12 +134,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Linux is built in a container of Ubuntu 22.04: an executable wants
+          # the glibc it was linked with, or newer, and this one's is 2.35,
+          # the oldest Meadow supports (`scripts/glibc-floor.sh`, which holds
+          # the archives to it below). Built on the runner itself, the
+          # nightlies of December 2026 wanted 2.39, which Ubuntu 22.04 and
+          # Debian 12 have not got. A container rather than the `ubuntu-22.04`
+          # runner, which GitHub turns off in April 2027.
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
+            container: ubuntu:22.04
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-latest
+            container: ubuntu:22.04
             linker: aarch64-linux-gnu-gcc
-            apt: gcc-aarch64-linux-gnu
+            # And glibc for ARM, which its C compiler only recommends.
+            apt: gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           - target: x86_64-apple-darwin
             os: macos-latest
           - target: aarch64-apple-darwin
@@ -144,6 +171,24 @@ jobs:
             experimental: true
 
     steps:
+      # The container holds nothing: what the runner's image had, and these
+      # steps use. Before the checkout, which without git fetches no
+      # repository. Silo's LLVM IR needs clang 15, the newest that Ubuntu
+      # 22.04 has; its `clang` is 14.
+      - name: Tools for the container
+        if: matrix.container != ''
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get -o Acquire::Retries=5 update
+          apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            ca-certificates curl git build-essential clang-15 ${{ matrix.apt }}
+          ln -s "$(command -v clang-15)" /usr/local/bin/clang
+          curl --proto '=https' --tlsv1.2 --retry 5 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
+          sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          # The checkout is the runner's user's, and this is root.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - uses: actions/checkout@v4
 
       # The macos-26 image's Command Line Tools link against an SDK they
@@ -163,10 +208,6 @@ jobs:
 
       - name: Install Rust
         run: rustup update stable && rustup target add ${{ matrix.target }}
-
-      - name: Install cross linker
-        if: matrix.apt != ''
-        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt }}
 
       # The NDK's clang for API 24 -- Android 7, the oldest Termux runs on --
       # as the linker, and its C compiler and archiver for any crate that
@@ -276,6 +317,14 @@ jobs:
           tar -czf "$GITHUB_WORKSPACE/meadow-fmt-${{ matrix.target }}.tar.gz" -C "$staging" meadow-fmt
           cp "$staging/meadowup" "$GITHUB_WORKSPACE/meadowup-${{ matrix.target }}"
 
+      - name: Starts on the oldest glibc supported
+        if: contains(matrix.target, 'linux-gnu')
+        run: >-
+          bash scripts/glibc-floor.sh
+          meadow-${{ matrix.target }}.tar.gz
+          meadow-fmt-${{ matrix.target }}.tar.gz
+          meadowup-${{ matrix.target }}
+
       - name: Package (windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
@@ -342,6 +391,11 @@ jobs:
   # is, which a called workflow is not told by this one's `env`.
   meadowboot:
     uses: ./.github/workflows/meadowboot.yml
+    # For its `publish`, which runs on its own tags only. A called workflow
+    # may ask for no more than its caller gives, whether or not the job that
+    # asks is run; the builds in it ask to read.
+    permissions:
+      contents: write
     with:
       channel: ${{ inputs.channel || (github.ref_type == 'tag' && 'stable') || 'dev' }}
       date: ${{ inputs.date }}
@@ -410,7 +464,9 @@ jobs:
     # Only a tag push publishes. A manual run still builds every target and
     # leaves the archives as workflow artifacts, which is what you want when
     # testing the matrix without cutting a release.
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 

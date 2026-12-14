@@ -30,7 +30,8 @@ use Strata.Grade as G
 use Strata.Tc (Tc, Meta, MetaInfo, MetaTy, Origin)
 use Strata.Tc as T
 use Strata.Ctx (Ctx)
-use Strata.Eval (force, forceNamed, apply, vapp, vsplice, eval, quote, row, rowParts, toPoly, handleParts, renormalise)
+use Strata.Ctx as X
+use Strata.Eval (force, forceNamed, apply, vapp, vsplice, eval, quote, row, rowParts, toPoly, handleParts, renormalise, computes, applySpine)
 use Std.Collections.Vector as V
 use Std.Collections.HashMap as Hm
 use Std.Collections.HashMap (HashMap)
@@ -419,7 +420,7 @@ fun invert (tc : Tc s f p) (gamma : Int) (sp : [Elim]) : Maybe Renaming ! { St s
 fun solve (tc : Tc s f p) (gamma : Int) (m : Int) (sp : [Elim]) (rhs : Value) : Bool ! { St s | e } =
   let waiting = getRef tc.deferredAutos in
   match V.find (\d -> match d with | (n, _, _, _) -> n == m) waiting with
-  | Just (_, ctx, _, _) if V.isEmpty sp -> solveDeferredAuto tc gamma m ctx rhs
+  | Just (_, ctx, wanted, _) if V.isEmpty sp -> solveDeferredAuto tc gamma m ctx wanted rhs
   | _ -> solveMeta tc gamma m sp rhs
 
 -- An auto argument still waiting for its search, met by unification: what
@@ -427,7 +428,7 @@ fun solve (tc : Tc s f p) (gamma : Int) (m : Int) (sp : [Elim]) (rhs : Value) : 
 -- been made in, which it may mention (as a found instance may); and there
 -- is nothing left to search for. So `size l`, with `l : MapBy k o v`, is
 -- given `o`.
-fun solveDeferredAuto (tc : Tc s f p) (gamma : Int) (m : Int) (ctx : Ctx) (rhs : Value) : Bool ! { St s | e } =
+fun solveDeferredAuto (tc : Tc s f p) (gamma : Int) (m : Int) (ctx : Ctx) (wanted : Value) (rhs : Value) : Bool ! { St s | e } =
   let lvl = ctx.lvl in
   let keep = if lvl < gamma then lvl else gamma in
   let pren = Renaming.Renaming lvl gamma (V.foldl (\mp k -> Hm.insert k k mp) Hm.empty (V.range 0 keep)) [] in
@@ -440,6 +441,8 @@ fun solveDeferredAuto (tc : Tc s f p) (gamma : Int) (m : Int) (ctx : Ctx) (rhs :
   | None -> False
   | Just b ->
       let value = eval tc ctx.env b in
+      if differs tc (X.types ctx) value wanted then False
+      else
       let w = T.solve tc m value in
       let w2 = setRef tc.chosen (Hm.insert m (b, lvl) (getRef tc.chosen)) in
       let w3 = setRef tc.deferredAutos (V.filter (\d -> match d with | (n, _, _, _) -> n != m) (getRef tc.deferredAutos)) in
@@ -465,9 +468,13 @@ fun solveMeta (tc : Tc s f p) (gamma : Int) (m : Int) (sp : [Elim]) (rhs : Value
               let solution = V.foldr (\n acc -> Core.Lam n acc) body names in
               let value = eval tc (Va.emptyEnv ()) solution in
               let info = M.unwrapOr (MetaInfo.MetaInfo (getRef tc.at) Origin.Hole None) (M.map T.infoOf (T.meta tc m)) in
+              -- one whose type clearly differs from the metavariable's is no
+              -- solution
+              if clashes tc info value then False
+              else
               -- a solution too large, or holding effects resumed more than
-              -- once where they may not be, is reported here, and the
-              -- metavariable solved with an error
+              -- once where they may not be, or that is a computation, is
+              -- reported here, and the metavariable solved with an error
               match violation tc info value with
               | Just (kind, types, words) ->
                   let w = match info with | MetaInfo.MetaInfo at _ _ -> T.errorAt tc at kind types words in
@@ -501,8 +508,8 @@ fun pruneAll (tc : Tc s f p) (prunes : [(Int, [Bool])]) (i : Int) : Bool ! { St 
   | Just (n, keep) -> if prune tc n keep then pruneAll tc prunes (i + 1) else False
 
 -- Solve `?n` as `\x1 .. xk. ?n' (the xi `keep` says)`, with a new `?n'`. Not
--- if the type `?n` must have mentions its context, which the new one might
--- then lack.
+-- if the type `?n` must have mentions one of those dropped, or the type of one
+-- kept does, as the new one would lack it.
 fun prune (tc : Tc s f p) (n : Int) (keep : [Bool]) : Bool ! { St s | e } =
   match T.meta tc n with
   | None -> False
@@ -513,13 +520,15 @@ fun prune (tc : Tc s f p) (n : Int) (keep : [Bool]) : Bool ! { St s | e } =
         match mty with
         | None -> Just None
         | Just (MetaTy.MetaTy types spine t) ->
-            let closed = rename tc n (Renaming.Renaming 0 (V.len types) Hm.empty []) t in
+            let size = V.len types in
+            let dropped = V.concatMap (\p -> match p with | (l, k) -> if k then [] else [l]) (V.zip spine keep) in
+            let kept = V.concatMap (\p -> match p with | (l, k) -> if k then [l] else []) (V.zip spine keep) in
+            let staying = V.foldl (\mp l -> if V.elem l dropped then mp else Hm.insert l l mp) Hm.empty (V.range 0 size) in
+            let stands = \ty -> M.isSome (rename tc n (Renaming.Renaming size size staying []) ty) in
+            let ok = V.len spine == V.len keep and stands t and V.all (\l -> match V.get types l with | Just (_, ty) -> stands ty | None -> False) kept in
             -- (what that would have pruned is not to be)
             let w = setRef tc.prunes [] in
-            if M.isNone closed or V.len spine != V.len keep then None
-            else
-              let kept = V.concatMap (\p -> match p with | (l, k) -> if k then [l] else []) (V.zip spine keep) in
-              Just (Just (MetaTy.MetaTy types kept t))
+            if not ok then None else Just (Just (MetaTy.MetaTy types kept t))
       in
       match ty with
       | None -> False
@@ -565,20 +574,29 @@ fun prunable (tc : Tc s f p) (pren : Renaming) (sp : [Elim]) : Maybe [Bool] ! { 
 
 -- What is wrong with a solution, if anything: the error's kind, and what
 -- its words are made of.
+--
+-- What it is solved with may have unknowns in it, of which nothing is known
+-- yet that could be wrong. Those are kept to what they may be: `?a : Type`
+-- solved with `?b : Type 1` makes `?b` one that is in `Type` (`confine`), and
+-- with `Int ! ?e`, `?e` the empty row, as a type with effects is no value's.
 fun violation (tc : Tc s f p) (info : MetaInfo p) (solution : Value) : Maybe (String, [Core], [String]) ! { St s | e } =
   match info with
-  | MetaInfo.MetaInfo _ origin (Just (MetaTy.MetaTy types spine ty)) ->
-      -- (the solution, back in the context the metavariable was made in)
-      let at = V.len types in
-      let inst = V.foldl (\f k -> vapp tc f (Va.vvar k (fst (V.getOr ("_", Value.Error) types k)))) solution spine in
+  | MetaInfo.MetaInfo _ origin mty ->
       let what = match origin with | Origin.Hole -> "this hole" | Origin.Inferred desc -> desc in
+      -- (the solution, back in the context the metavariable was made in)
+      let (types, inst, kind) =
+        match mty with
+        | Just known -> (let (ts, v, ty) = placed tc known solution in (ts, v, Just ty))
+        | None -> ([], solution, None)
+      in
+      let at = V.len types in
       let large =
-        match force tc ty with
-        | Value.Type allowed ->
+        match M.map (\ty -> force tc ty) kind with
+        | Just (Value.Type allowed) ->
             (match sortOf tc types inst with
              | Just actual -> if actual > allowed then Just (Core.Type allowed, Core.Type actual) else None
              | None -> None)
-        | Value.MetaType allowed ->
+        | Just (Value.MetaType allowed) ->
             (match sortOf tc types inst with
              | Just actual -> if actual > allowed then Just (Core.MetaType allowed, Core.MetaType actual) else None
              | None -> None)
@@ -587,9 +605,149 @@ fun violation (tc : Tc s f p) (info : MetaInfo p) (solution : Value) : Maybe (St
       (match large with
        | Just (allowed, actual) -> Just ("UniverseTooLarge", [quote tc at inst, allowed, actual], [what])
        | None ->
-           if rowKind tc ty == Just False and rowIsMany tc types inst then Just ("ManyEffectsInRow", [quote tc at (shownRow tc inst)], [what])
-           else None)
+           (match pureType tc at inst with
+            | Just row -> Just ("EffectNotAllowed", [quote tc at (shownRow tc row), Core.Row [] []], [])
+            | None ->
+                (match M.map (\ty -> force tc ty) kind with
+                 | Just (Value.Type allowed) -> (let w = confine tc at allowed inst in None)
+                 | Just (Value.MetaType allowed) -> (let w = confine tc at allowed inst in None)
+                 | Just ty ->
+                     if rowKind tc ty == Just False and rowIsMany tc types inst then Just ("ManyEffectsInRow", [quote tc at (shownRow tc inst)], [what])
+                     else None
+                 | None -> None)))
+
+-- A solution where its metavariable was made, and under the parameters of its
+-- type, where that is a function's: what is in scope there, the solution
+-- applied to it all, and the type that is of.
+fun placed (tc : Tc s f p) (known : MetaTy) (solution : Value) : ([(String, Value)], Value, Value) ! { St s | e } =
+  match known with
+  | MetaTy.MetaTy types spine ty ->
+      let inst = V.foldl (\f k -> vapp tc f (Va.vvar k (fst (V.getOr ("_", Value.Error) types k)))) solution spine in
+      applied tc types inst ty
+
+fun applied (tc : Tc s f p) (types : [(String, Value)]) (v : Value) (ty : Value) : ([(String, Value)], Value, Value) ! { St s | e } =
+  match force tc ty with
+  | Value.Pi x _ _ _ dom cod ->
+      let a = Va.vvar (V.len types) x in
+      applied tc (V.pushBack types (x, dom)) (vapp tc (force tc v) a) (apply tc cod a)
+  | t -> (types, v, t)
+
+-- The effects a type that should have none does (`Eval.computes`). One whose
+-- effects are all still to be found is to have none.
+fun pureType (tc : Tc s f p) (l : Int) (v : Value) : Maybe Value ! { St s | e } =
+  match computes tc l v with
+  | None -> None
+  | Just row ->
+      (match rowParts tc row with
+       | Row.Row ls ts ->
+           if V.isEmpty ls and V.all (\t -> isFlex (snd t)) ts and unify tc l row (Va.emptyRow ()) then pureType tc l v
+           else Just row)
+
+-- Every unknown that `v`, a type in the universe `allowed`, is as large as,
+-- kept to that universe: solved with a new one that is in it.
+fun confine (tc : Tc s f p) (l : Int) (allowed : Int) (v : Value) : () ! { St s | e } =
+  match force tc v with
+  | Value.Flex m _ -> confineMeta tc allowed m
+  | Value.Pi x _ _ _ dom cod ->
+      let w = confine tc l allowed dom in
+      confine tc (l + 1) allowed (apply tc cod (Va.vvar l x))
+  | Value.BoxTy _ a -> confine tc l allowed a
+  | Value.Comp a _ -> confine tc l allowed a
+  | Value.Code a -> confine tc l allowed a
+  | _ -> ()
+
+fun confineMeta (tc : Tc s f p) (allowed : Int) (m : Int) : () ! { St s | e } =
+  match T.meta tc m with
+  | Just (Meta.Unsolved (MetaInfo.MetaInfo node origin (Just (MetaTy.MetaTy types spine ty)))) ->
+      let n = V.len types in
+      (match within allowed (quote tc n ty) with
+       | None -> ()
+       | Just kind ->
+           let env = V.foldl (\e i -> Va.push e (Va.vvar i (fst (V.getOr ("_", Value.Error) types i)))) (Va.emptyEnv ()) (V.range 0 n) in
+           let fresh = T.newMeta tc (MetaInfo.MetaInfo node origin (Just (MetaTy.MetaTy types spine (eval tc env kind)))) in
+           let k = V.len spine in
+           let body = V.foldl (\acc i -> Core.App acc (Core.Var (k - 1 - i) "x${show i}")) (Core.Meta fresh) (V.range 0 k) in
+           let solution = V.foldr (\i acc -> Core.Lam "x${show i}" acc) body (V.range 0 k) in
+           T.solve tc m (eval tc (Va.emptyEnv ()) solution))
+  | _ -> ()
+
+-- A kind with its universe made `allowed`, if it is a larger one.
+fun within (allowed : Int) (kind : Core) : Maybe Core =
+  match kind with
+  | Core.Type n -> if n > allowed then Just (Core.Type allowed) else None
+  | Core.MetaType n -> if n > allowed then Just (Core.MetaType allowed) else None
+  | Core.Pi x icit g r dom cod -> M.map (\c -> Core.Pi x icit g r dom c) (within allowed cod)
   | _ -> None
+
+-- --- a solution's own type ------------------------------------------------------
+
+-- Whether a solution is of a type that is clearly not its metavariable's.
+--
+-- What is unified is to be of one type before it is, and is, if every rule
+-- that unifies sees to it. This asks again, where an unknown is solved: one
+-- rule that did not would have let a proof of one thing stand for a proof of
+-- another, and a question it cannot answer is let by.
+fun clashes (tc : Tc s f p) (info : MetaInfo p) (solution : Value) : Bool ! { St s | e } =
+  match info with
+  | MetaInfo.MetaInfo _ _ (Just known) ->
+      (match known with
+       | MetaTy.MetaTy types spine ty ->
+           let inst = V.foldl (\f k -> vapp tc f (Va.vvar k (fst (V.getOr ("_", Value.Error) types k)))) solution spine in
+           differs tc types inst ty)
+  | _ -> False
+
+-- Whether `v`, where `types` are in scope, is of a type that is clearly not
+-- `ty`.
+fun differs (tc : Tc s f p) (types : [(String, Value)]) (v : Value) (ty : Value) : Bool ! { St s | e } =
+  match typeOf tc types v with
+  | Just actual -> disjoint tc actual ty
+  | None -> False
+
+-- The type of a literal, or of a variable or a constant and what it is given.
+fun typeOf (tc : Tc s f p) (types : [(String, Value)]) (v : Value) : Maybe Value ! { St s | e } =
+  let along =
+    \ty sp ->
+      V.foldl
+        (\acc el ->
+          match acc with
+          | None -> None
+          | Just t ->
+              (match (el, force tc t) with
+               | (Elim.App a, Value.Pi _ _ _ _ _ cod) -> Just (apply tc cod a)
+               | (Elim.Unbox, Value.BoxTy _ a) -> Just a
+               | (Elim.Splice, Value.Code a) -> Just a
+               | _ -> None))
+        (Just ty)
+        sp
+  in
+  match force tc v with
+  | Value.Lit l -> Just (Value.LitTy (C.literalBuiltin l))
+  | Value.Rigid k _ sp -> M.andThen (\kt -> along (snd kt) sp) (V.get types k)
+  | Value.Opaque u _ sp -> M.andThen (\ty -> along ty sp) (Hm.lookup u (getRef tc.constants))
+  | _ -> None
+
+-- Whether no value can be of both of two types: they are different data
+-- types, or builtin ones, or one at arguments that are so. Two that wait on
+-- something, a variable or a definition, may yet be the same.
+fun disjoint (tc : Tc s f p) (a : Value) (b : Value) : Bool ! { St s | e } =
+  let isType = \u -> Hm.member u (getRef tc.datas) in
+  let isCon = \u -> isType u or Hm.member u (getRef tc.ctors) in
+  match (force tc a, force tc b) with
+  -- (a row of effects is an `Effect` or an `Effect []`)
+  | (Value.LitTy x, Value.LitTy y) -> x != y and x != Builtin.Effect and y != Builtin.Effect
+  | (Value.Lit x, Value.Lit y) -> x != y
+  | (Value.LitTy _, Value.Opaque u _ _) -> isType u
+  | (Value.Opaque u _ _, Value.LitTy _) -> isType u
+  | (Value.LitTy _, Value.Pi _ _ _ _ _ _) -> True
+  | (Value.Pi _ _ _ _ _ _, Value.LitTy _) -> True
+  | (Value.Pi _ _ _ _ _ _, Value.Opaque u _ _) -> isType u
+  | (Value.Opaque u _ _, Value.Pi _ _ _ _ _ _) -> isType u
+  | (Value.Opaque x _ sx, Value.Opaque y _ sy) ->
+      isCon x and isCon y
+        and (x != y
+          or V.len sx == V.len sy
+            and V.any (\pr -> match pr with | (Elim.App p, Elim.App q) -> disjoint tc p q | _ -> False) (V.zip sx sy))
+  | _ -> False
 
 -- A lower bound on the universe a type is in, given the variables' types;
 -- nothing if nothing is known. The two levels' universes are counted alike:
@@ -605,19 +763,43 @@ fun violation (tc : Tc s f p) (info : MetaInfo p) (solution : Value) : Maybe (St
   | Value.Pi name _ _ _ dom cod ->
       let d = sortOf tc types dom in
       let c = sortOf tc (V.pushBack types (name, dom)) (apply tc cod (Va.vvar (V.len types) name)) in
-      (match (d, c) with
-       | (Just x, Just y) -> Just (if x > y then x else y)
-       | (Just x, None) -> Just x
-       | (None, y) -> y)
+      larger d c
   | Value.Rigid k _ sp ->
       (match V.get types k with
-       | Just (_, ty) -> neutralSort tc ty sp
-       | None -> None)
+       | Just (_, ty) -> larger (neutralSort tc ty sp) (waitingSort tc types sp)
+       | None -> waitingSort tc types sp)
   | Value.Opaque u _ sp ->
       (match Hm.lookup u (getRef tc.constants) with
-       | Just ty -> neutralSort tc ty sp
-       | None -> None)
+       | Just ty -> larger (neutralSort tc ty sp) (waitingSort tc types sp)
+       | None -> waitingSort tc types sp)
+  | Value.Stuck _ sp -> waitingSort tc types sp
   | _ -> None
+
+-- What waits on a `case` is as large as any of its alternatives.
+fun waitingSort (tc : Tc s f p) (types : [(String, Value)]) (sp : [Elim]) : Maybe Int ! { St s | e } =
+  V.foldl
+    (\acc i ->
+      match V.get sp i with
+      | Just (Elim.Case env alts) ->
+          V.foldl
+            (\best alt ->
+              match alt with
+              | CaseAlt.CaseAlt _ _ vars body ->
+                  let l = V.len types in
+                  let inner = V.foldl (\e k -> Va.push e (Va.vvar (l + k) "_")) env (V.range 0 (V.len vars)) in
+                  let given = applySpine tc (eval tc inner body) (V.drop sp (i + 1)) in
+                  larger best (sortOf tc (V.append types (V.map (\x -> (x, Value.Error)) vars)) given))
+            acc
+            alts
+      | _ -> acc)
+    None
+    (V.range 0 (V.len sp))
+
+fun larger (a : Maybe Int) (b : Maybe Int) : Maybe Int =
+  match (a, b) with
+  | (Just x, Just y) -> Just (if x > y then x else y)
+  | (Just x, None) -> Just x
+  | (None, y) -> y
 
 fun neutralSort (tc : Tc s f p) (ty : Value) (sp : [Elim]) : Maybe Int ! { St s | e } =
   let final =

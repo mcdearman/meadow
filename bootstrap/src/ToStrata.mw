@@ -92,12 +92,14 @@ use Std.Sort (sortOn, sort)
 
 -- A unit as the core says it: its own declarations, which the dump writes;
 -- those of other units and of Meadow's builtins its declarations mention,
--- which the checker reads; each data type's constructors, by unique; and
--- each alias's definition, by unique.
+-- which the checker reads; each data type's constructors, by unique; each
+-- effect's name and operations, by unique; and each alias's definition, by
+-- unique.
 @pub record Translated = {
   defs : [Def],
   externs : [Def],
   datas : [(Int, [Int])],
+  effects : [(Int, String, [Int])],
   globals : [(Int, Core)]
 }
 
@@ -2762,6 +2764,7 @@ fun selector (env : Env) (tr : String) (shape : Maybe TraitShape) (m : String) (
     defs = made,
     externs = ext,
     datas = V.append (dataTable env all) (madeDatas everything),
+    effects = effectTable env items all,
     globals =
       V.concatMap
         (\(d : Def) ->
@@ -2860,6 +2863,20 @@ fun dataTable (env : Env) (all : [TypeEnv]) : [(Int, [Int])] =
         (\(e : Entry [VariantSig]) ->
           (idOf env e.key, V.map (\(v : VariantSig) -> idOf env v.name) e.value))
         t.variants)
+    all
+
+-- Every effect's name and operations, by unique: the operations a `handle`
+-- of it is to have a clause for.
+fun effectTable (env : Env) (items : [Item]) (all : [TypeEnv]) : [(Int, String, [Int])] =
+  V.concatMap
+    (\(t : TypeEnv) ->
+      V.concatMap
+        (\(e : Entry EffectInfo) ->
+          let ops = V.map (\(op : EffOp) -> opId items e.key op.name) e.value.ops in
+          -- (one with an operation no unique is known of is not told of, and
+          -- what handles it is not judged)
+          if V.elem (0 - 1) ops then [] else [(idOf env e.key, e.key, ops)])
+        t.effects)
     all
 
 -- The data types the translation made, of the tuples and records the

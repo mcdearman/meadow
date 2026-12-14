@@ -49,17 +49,17 @@
 
 use Std.St (StRef, newRef, getRef, setRef)
 use Strata.Core (
-  Core, CaseAlt, OpClause, Note, Head, Builtin, Prim, literalBuiltin, shown, transform
+  Core, CaseAlt, OpClause, Note, Head, Builtin, Prim, literalBuiltin, shown, transform, anyNode
 )
 use Strata.Cases (Unified, mentions, unifyIndices, refineGoal)
-use Strata.Hir (Icit)
+use Strata.Hir (Icit, Literal)
 use Strata.Value (Value, Elim, Closure, Row)
 use Strata.Value as Va
-use Strata.Tc (Tc, MetaInfo, Origin, CtorInfo)
+use Strata.Tc (Tc, MetaInfo, Origin, CtorInfo, EffectInfo, OpInfo)
 use Strata.Tc as T
 use Strata.Ctx (Ctx, Info)
 use Strata.Ctx as X
-use Strata.Eval (eval, force, apply, quote, row, rowParts, effectKey)
+use Strata.Eval (eval, force, apply, quote, row, rowParts, computes, comp, splitComp)
 use Strata.Unify (unify, subtype, effectsFit, rowKind)
 use Strata.Grade (Grade)
 use Strata.Grade as G
@@ -98,16 +98,18 @@ use Std.Maybe.Maybe.*
 -- Each data type's constructors, in order, as the kernel's state knows them
 -- (`Tc.datas` and `Tc.ctors`): for a front end that keeps them there, as
 -- Idyll's does. A data type with no constructors has none, so an empty
--- `case` covers it; a native type is no data type here, and has no entry.
+-- `case` covers it; a native type is no data type here, and has no entry, and
+-- nor has a data type with a constructor not declared yet, which a `case`
+-- would be thought to cover without.
 @pub fun ctorsFromTc (tc : Tc s f p) : HashMap Int [Int] ! { St s | e } =
   let infos = H.toVec (getRef tc.ctors) in
   let natives = getRef tc.natives in
-  let empty =
-    V.foldl
-      (\h kv -> if M.isSome (H.lookup (fst kv) natives) then h else H.insert (fst kv) [] h)
-      H.empty
-      (H.toVec (getRef tc.datas))
+  let datas =
+    V.filter (\kv -> not (M.isSome (H.lookup (fst kv) natives))) (H.toVec (getRef tc.datas))
   in
+  let declared = getRef tc.ctors in
+  let whole = \kv -> V.all (\k -> M.isSome (H.lookup k declared)) (snd kv) in
+  let empty = V.foldl (\h kv -> H.insert (fst kv) [] h) H.empty datas in
   let byData =
     V.foldl
       (\h kv ->
@@ -116,7 +118,9 @@ use Std.Maybe.Maybe.*
             H.insert d (V.pushBack (M.unwrapOr [] (H.lookup d h)) (place, fst kv)) h)
       empty
       infos
-  in H.fromVec (V.map (\kv -> (fst kv, V.map snd (sortOn fst (snd kv)))) (H.toVec byData))
+  in
+  let all = H.fromVec (V.map (\kv -> (fst kv, V.map snd (sortOn fst (snd kv)))) (H.toVec byData)) in
+  V.foldl (\h kv -> if whole kv then h else H.delete (fst kv) h) all datas
 
 -- A verdict in words, as a front end's report may give it.
 @pub fun verdictText (v : Verdict) : String =
@@ -173,6 +177,12 @@ fun apart (cx : Checker s f p) act =
   let w2 = setRef cx.performed saved in
   (x, row cx.tc done)
 
+-- Whether a row, what something performs, is nothing.
+fun nothingDone (cx : Checker s f p) (done : Value) : Bool ! { St s | e } =
+  match force cx.tc done with
+  | Value.Row r -> Va.rowIsEmpty r
+  | _ -> False
+
 -- What a function's application answers, performing its effects.
 fun answered (cx : Checker s f p) (v : Value) : Value ! { St s | e } =
   match force cx.tc v with
@@ -184,6 +194,31 @@ fun bindVar (ctx : Ctx) (x : String) (ty : Value) : Ctx =
 
 fun defineVar (ctx : Ctx) (x : String) (ty : Value) (v : Value) : Ctx =
   X.extend ctx None x ty Info.Defined v
+
+-- The context of a `let`'s body: its variable is what it was given, but
+-- where that performed something, when no type may know what it gave.
+fun letBound (cx : Checker s f p) (ctx : Ctx) (x : String) (e : Core) : Ctx ! { St s | e2 } =
+  let (te, done) = apart cx (\() -> infer cx ctx e) in
+  let w = perform cx done in
+  if nothingDone cx done then defineVar ctx x te (eval cx.tc ctx.env e)
+  else X.extend ctx None x te Info.Effectful (Va.vvar ctx.lvl x)
+
+-- What is given for a variable over types is a value's type, or a family of
+-- them, not a computation's (`Eval.computes`).
+fun typeArgument (cx : Checker s f p) (l : Int) (dom : Value) (given : Value) : () ! { St s | e } =
+  if not (overTypes cx l dom) then ()
+  else
+    match computes cx.tc l given with
+    | Just done -> failed cx "computation-as-a-type" (shownAt cx l given)
+    | None -> ()
+
+-- Whether a kind is of a type, or a family of them.
+fun overTypes (cx : Checker s f p) (l : Int) (kind : Value) : Bool ! { St s | e } =
+  match force cx.tc kind with
+  | Value.Type _ -> True
+  | Value.MetaType _ -> True
+  | Value.Pi x _ _ _ _ cod -> overTypes cx (l + 1) (apply cx.tc cod (Va.vvar l x))
+  | _ -> False
 
 -- A new metavariable, in context `ctx`, applied to its bound variables.
 fun fresh (cx : Checker s f p) (ctx : Ctx) (what : String) : Value ! { St s | e } =
@@ -211,7 +246,12 @@ fun icitOf (cx : Checker s f p) (dom : Value) : Icit ! { St s | e } =
 
 -- The universe a type is in.
 fun universe (cx : Checker s f p) (ctx : Ctx) (ty : Core) : Int ! { St s | e } =
-  match force cx.tc (infer cx ctx ty) with
+  let (kind, done) = apart cx (\() -> infer cx ctx ty) in
+  let w =
+    if nothingDone cx done then ()
+    else failed cx "effects-in-a-type" (shown False ty ++ " performs " ++ shownAt cx ctx.lvl done)
+  in
+  match force cx.tc kind with
   | Value.Type n -> n
   | Value.MetaType n -> n
   | Value.Error -> 0
@@ -275,9 +315,7 @@ fun ascription (cx : Checker s f p) (ctx : Ctx) (t : Core) (e : Core) : Value ! 
       (match apart cx (\() -> infer cx inner body) with
        | (bt, done) ->
            let cod =
-             (match force tc done with
-              | Value.Row r -> if Va.rowIsEmpty r then bt else Value.Comp bt done
-              | _ -> Value.Comp bt done)
+             if nothingDone cx done then bt else Value.Comp bt done
            in Value.Pi
                 x
                 (icitOf cx dv)
@@ -295,14 +333,25 @@ fun ascription (cx : Checker s f p) (ctx : Ctx) (t : Core) (e : Core) : Value ! 
   | Core.Lam _ _ -> fail cx "unannotated-lambda" (shown False c)
   | Core.App f a ->
       (match force tc (infer cx ctx f) with
-       | Value.Pi _ _ _ _ dom cod ->
-           let w = check cx ctx a dom in
-           answered cx (apply tc cod (eval tc ctx.env a))
+       | Value.Pi x _ _ _ dom cod ->
+           let (_, done) = apart cx (\() -> check cx ctx a dom) in
+           let w = perform cx done in
+           let given = eval tc ctx.env a in
+           let w2 = typeArgument cx ctx.lvl dom given in
+           -- what an argument that performs something is, is known when it
+           -- has run, and may be another the next time: no type is of it
+           let w3 =
+             if nothingDone cx done
+               or not (mentions (quote tc (ctx.lvl + 1) (apply tc cod (Va.vvar ctx.lvl x))) 0)
+             then ()
+             else failed cx "type-of-an-effect" (shown False c)
+           in
+           answered cx (apply tc cod given)
        | Value.Error -> let w = infer cx ctx a in Value.Error
        | other -> fail cx "not-a-function" (shown False f ++ " : " ++ shownAt cx ctx.lvl other))
   | Core.Let x e b ->
-      let te = infer cx ctx e in
-      infer cx (defineVar ctx x te (eval tc ctx.env e)) b
+      let inner = letBound cx ctx x e in
+      eval tc ctx.env (lowered cx inner.lvl ctx.lvl (infer cx inner b) False)
   | Core.Case s alts ->
       let sv = eval tc ctx.env s in
       let st = force tc (infer cx ctx s) in
@@ -399,9 +448,7 @@ fun down (c : Core) (k : Int) : Core =
   | Core.Runtime (Note.Binds _ (Just _)) _ -> conform cx ctx (infer cx ctx c) expected c
   | Core.Runtime (Note.Has _) _ -> conform cx ctx (infer cx ctx c) expected c
   | Core.Runtime _ inner -> check cx ctx inner expected
-  | Core.Let x e b ->
-      let te = infer cx ctx e in
-      check cx (defineVar ctx x te (eval tc ctx.env e)) b expected
+  | Core.Let x e b -> check cx (letBound cx ctx x e) b expected
   | Core.Case s alts ->
       let sv = eval tc ctx.env s in
       let st = force tc (infer cx ctx s) in
@@ -552,9 +599,25 @@ fun shapeOf (cx : Checker s f p) (l : Int) (ty : Value) (leading : Int) (all : I
 -- an alternative whose constructor cannot be there.
 fun inAlt (cx : Checker s f p) (ctx : Ctx) (sv : Value) (st : Value) (alt : CaseAlt) k =
   let tc = cx.tc in
+  -- what an alternative performs is said where the `case` is, so of nothing
+  -- the alternative binds
+  let within = \(inner : Ctx) body refined ->
+    let (out, done) = apart cx (\() -> k inner body refined) in
+    let w =
+      if nothingDone cx done then ()
+      else perform cx (eval tc ctx.env (lowered cx inner.lvl ctx.lvl done (M.isSome refined)))
+    in out
+  in
   match alt with
-  | CaseAlt.CaseAlt (Head.BoolLit _) _ vars body ->
-      [k (V.foldl (\c x -> bindVar c x (Value.LitTy Builtin.Bool)) ctx vars) body None]
+  | CaseAlt.CaseAlt (Head.BoolLit b) _ vars body ->
+      -- (a variable matched on is the one or the other in each)
+      let is = Value.Lit (Literal.Bool b) in
+      (match force tc sv with
+       | Value.Rigid l _ [] if X.unknownAt ctx l and V.isEmpty vars ->
+           (match unifyIndices tc ctx [(Value.Rigid l (X.nameAt ctx l) [], is)] with
+            | Unified.Refined inner sigma -> [within inner body sigma]
+            | _ -> [within ctx body None])
+       | _ -> [within (V.foldl (\c x -> bindVar c x (Value.LitTy Builtin.Bool)) ctx vars) body None])
   | CaseAlt.CaseAlt (Head.Con c) name vars body ->
       (match st with
        | Value.Opaque _ _ spine ->
@@ -564,18 +627,18 @@ fun inAlt (cx : Checker s f p) (ctx : Ctx) (sv : Value) (st : Value) (alt : Case
                 -- (every argument bound, or a constructor that has no
                 -- parameters, where the two ways agree: split, so that what
                 -- is learned of the scrutinee reaches the context)
-                if V.len vars != snd shape then [k (fields cx ctx st spine cty vars name) body None]
+                if V.len vars != snd shape then [within (fields cx ctx st spine cty vars name) body None]
                 else
                   (match split cx ctx sv st c name vars cty with
-                   | (_, Unified.Refined inner sigma) -> [k inner body sigma]
+                   | (_, Unified.Refined inner sigma) -> [within inner body sigma]
                    | (_, Unified.Absurd) -> []
                    | (inner, Unified.Stuck _ _) ->
                        let v = refuse cx "a case whose indices do not unify as patterns" in
-                       [k inner body None])
+                       [within inner body None])
             | None ->
                 let v = fail cx "unknown-constant" name in
-                [k (V.foldl (\c2 x -> bindVar c2 x Value.Error) ctx vars) body None])
-       | _ -> [k (V.foldl (\c2 x -> bindVar c2 x Value.Error) ctx vars) body None])
+                [within (V.foldl (\c2 x -> bindVar c2 x Value.Error) ctx vars) body None])
+       | _ -> [within (V.foldl (\c2 x -> bindVar c2 x Value.Error) ctx vars) body None])
 
 -- A constructor of type `cty`'s fields, bound as `vars`, for a scrutinee
 -- of type `st`, a data type applied to `spine`, which gives the
@@ -672,11 +735,12 @@ fun split
 -- A `handle`: its body's effects, but those its clauses handle, are
 -- performed; each clause is a function of its operation's arguments and of
 -- its resumption, which answers what the `handle` does; and what the
--- `handle` answers is what its `return` clause does with the body's. What
--- resuming performs is what the rest of the body does, under the `handle`,
--- which the `handle` performs already: a resumption is checked as a
--- function that performs nothing, and what the clauses perform besides is
--- the `handle`'s.
+-- `handle` answers is what its `return` clause does with the body's. Every
+-- operation of an effect it handles has a clause. Resuming does what the rest
+-- of the body does, and what the clauses do of that: all the `handle`
+-- performs. A resumption says so in its type, as it may be called when the
+-- `handle` is done, from a function the `handle` gave, where whatever handled
+-- those effects around it does no longer.
 fun handled
     (cx : Checker s f p)
     (ctx : Ctx)
@@ -695,53 +759,129 @@ fun handled
             | OpClause.OpClause u n erased _ -> operation cx ctx u n erased)
           ops
       in
-      -- the effects handled, at what the body performs of them
       let handledFx = V.concatMap snd sigs in
+      let w0 = everyOperation cx handledFx ops in
       let parts = rowParts tc done in
       let ls = (match parts with | Row.Row x _ -> x) in
       let ts = (match parts with | Row.Row _ x -> x) in
+      -- the effects handled, at what the body performs of them: one type, as
+      -- which handler an operation goes to is not told by its type
       let w =
         V.foldl
           (\acc h ->
-            let mine = V.filter (\kv -> sameHead cx (snd kv) h) ls in
-            match V.get mine 0 with
-            | Just kv -> (let ok = unify tc ctx.lvl (snd kv) h in ())
-            | None -> ())
+            V.foldl
+              (\acc2 kv ->
+                if not (sameHead cx (snd kv) h) or unify tc ctx.lvl (snd kv) h then ()
+                else
+                  failed
+                    cx
+                    "one-effect-at-two-types"
+                    (shownAt cx ctx.lvl (snd kv) ++ " and " ++ shownAt cx ctx.lvl h))
+              ()
+              ls)
           ()
           handledFx
       in
-      let keys = V.map (\h -> effectKey tc h) handledFx in
-      let left = V.filter (\kv -> not (V.elem (effectKey tc (snd kv)) keys)) ls in
-      let w2 = perform cx (row tc (V.append (V.map snd left) (V.map snd ts))) in
-      let result =
-        (match (expected, lambdaOf ret) with
-         -- (checked against what the `handle` is said to answer)
-         | (Just want, Just (x, dom, inner)) ->
-             let w4 = annotated cx ctx dom tb in
-             let c1 = bindVar ctx x tb in
-             let w5 = check cx c1 inner want in
-             want
-         | (Just want, None) -> want
-         | (None, _) ->
-             (match ret with
-              | Core.Runtime (Note.Binds _ (Just _)) (Core.Lam _ _) ->
-                  (match force tc (infer cx ctx ret) with
-                   | Value.Pi _ _ _ _ dom cod ->
-                       let u =
-                         if subtype tc ctx.lvl tb dom then ()
-                         else failed cx "return-clause" (shownAt cx ctx.lvl tb)
-                       in answered cx (apply tc cod tb)
-                   | _ -> Value.Error)
-              | _ -> tb))
+      let left = V.filter (\kv -> not (V.any (\h -> sameHead cx (snd kv) h) handledFx)) ls in
+      let rest = row tc (V.append (V.map snd left) (V.map snd ts)) in
+      let (result, byReturn) =
+        apart cx (\() ->
+          match expected with
+          -- (checked against what the `handle` is said to answer)
+          | Just want -> let w4 = returning cx ctx ret tb want in want
+          | None -> returned cx ctx ret tb)
       in
-      let w3 =
-        V.foldl
-          (\acc pair ->
+      -- what resuming performs, which is all the `handle` does: known when
+      -- every clause has been looked at
+      let resumed = fresh cx ctx "what resuming performs" in
+      let clauses =
+        V.map
+          (\pair ->
             match pair with
-            | (OpClause.OpClause _ _ erased c, (opened, _)) -> clause cx ctx c opened erased result)
-          ()
+            | (OpClause.OpClause _ _ erased c, (opened, _)) -> clause cx ctx c opened erased result resumed)
           (V.zip ops sigs)
-      in result
+      in
+      let isResumed = \x ->
+        match (force tc x, force tc resumed) with
+        | (Value.Flex m _, Value.Flex n _) -> m == n
+        | _ -> False
+      in
+      let total =
+        (match rowParts tc (row tc (V.append [rest, byReturn] (V.map fst clauses))) with
+         | Row.Row tls tts ->
+             row tc (V.append (V.map snd tls) (V.filter (\x -> not (isResumed x)) (V.map snd tts))))
+      in
+      let w4 =
+        V.foldl
+          (\acc said ->
+            if effectsFit tc ctx.lvl total said then ()
+            else
+              failed
+                cx
+                "resumed-effects"
+                ("resuming performs " ++ shownAt cx ctx.lvl total ++ ", not " ++ shownAt cx ctx.lvl said))
+          ()
+          (V.append [resumed] (V.concatMap (\x -> match snd x with | Just said -> [said] | None -> []) clauses))
+      in
+      let w5 = perform cx total in
+      result
+
+-- Whether each effect a `handle`'s clauses handle has a clause for every
+-- operation it has: the `handle` takes the effect off, so one left out would
+-- be performed with nothing to answer it.
+fun everyOperation (cx : Checker s f p) (effects : [Value]) (ops : [OpClause])
+    : () ! { St s | e } =
+  let tc = cx.tc in
+  let given = V.map (\o -> match o with | OpClause.OpClause u _ _ _ -> u) ops in
+  V.foldl
+    (\acc h ->
+      match force tc h with
+      | Value.Opaque u _ _ ->
+          (match H.lookup u (getRef tc.effects) with
+           | Just (EffectInfo.EffectInfo name _ all) ->
+               (match V.find (\op -> not (V.elem op given)) all with
+                | Just op ->
+                    failed
+                      cx
+                      "operation-not-handled"
+                      (match H.lookup op (getRef tc.ops) with
+                       | Just (OpInfo.OpInfo n _ _ _ _ _) -> n ++ " of " ++ name
+                       | None -> "one of " ++ name)
+                | None -> ())
+           | None -> (let x = refuse cx "a handler of an effect whose operations are not known" in ()))
+      | _ -> ())
+    ()
+    effects
+
+-- What a `handle`'s `return` clause, `ret`, gives of what its body does, of
+-- type `tb`.
+fun returned (cx : Checker s f p) (ctx : Ctx) (ret : Core) (tb : Value) : Value ! { St s | e } =
+  let tc = cx.tc in
+  match lambdaOf ret with
+  | Just (x, dom, inner) ->
+      let w = annotated cx ctx dom tb in
+      let c1 = bindVar ctx x tb in
+      eval tc ctx.env (lowered cx c1.lvl ctx.lvl (infer cx c1 inner) False)
+  | None ->
+      (match force tc (infer cx ctx ret) with
+       | Value.Pi x _ _ _ dom cod ->
+           let w =
+             if subtype tc ctx.lvl tb dom then ()
+             else failed cx "return-clause" (shownAt cx ctx.lvl tb)
+           in
+           let given = answered cx (apply tc cod (Va.vvar ctx.lvl x)) in
+           eval tc ctx.env (lowered cx (ctx.lvl + 1) ctx.lvl given False)
+       | Value.Error -> Value.Error
+       | other -> fail cx "return-clause" (shownAt cx ctx.lvl other))
+
+-- The same, where what the `handle` answers is known: `want`.
+fun returning (cx : Checker s f p) (ctx : Ctx) (ret : Core) (tb : Value) (want : Value)
+    : () ! { St s | e } =
+  match lambdaOf ret with
+  | Just (x, dom, inner) ->
+      let w = annotated cx ctx dom tb in
+      check cx (bindVar ctx x tb) inner want
+  | None -> conform cx ctx (returned cx ctx ret tb) want ret
 
 -- Whether two effects are the same effect, perhaps at other arguments.
 fun sameHead (cx : Checker s f p) (a : Value) (b : Value) : Bool ! { St s | e } =
@@ -752,6 +892,11 @@ fun sameHead (cx : Checker s f p) (a : Value) (b : Value) : Bool ! { St s | e } 
 -- Operation `u`'s type, with its implicit binders but the last `erased`
 -- each a new metavariable -- the effect's parameters, which the body's
 -- effects decide -- and the effects it performs.
+--
+-- An operation may have type arguments that are not its effect's, `fail :
+-- {a : Type} -> () -> a ! Fail`. Its clause is to bind those (`erased`), as
+-- whoever performs it chooses them each time: one made a metavariable would
+-- be whatever type the clause happens to be right at.
 fun operation (cx : Checker s f p) (ctx : Ctx) (u : Int) (name : String) (erased : Int)
     : (Value, [Value]) ! { St s | e } =
   let tc = cx.tc in
@@ -759,11 +904,44 @@ fun operation (cx : Checker s f p) (ctx : Ctx) (u : Int) (name : String) (erased
   | None -> (fail cx "unknown-operation" name, [])
   | Just ty ->
       let leading = fst (shapeOf cx ctx.lvl ty 0 0 True) in
+      let first = V.len (getRef tc.metas) in
       let opened = instantiated cx ctx ty (leading - erased) in
+      let made = V.range first (V.len (getRef tc.metas)) in
       (match force tc (instantiated cx ctx opened erased) with
        | Value.Pi _ _ _ _ _ cod ->
-           (opened, performedBy cx ctx.lvl (apply tc cod (Va.vvar ctx.lvl "_")))
+           let effects = performedBy cx ctx.lvl (apply tc cod (Va.vvar ctx.lvl "_")) in
+           let decided =
+             V.concatMap
+               (\h ->
+                 match force tc h with
+                 | Value.Opaque _ _ sp ->
+                     V.concatMap
+                       (\el ->
+                         match el with
+                         | Elim.App a -> (match force tc a with | Value.Flex m _ -> [m] | _ -> [])
+                         | _ -> [])
+                       sp
+                 | _ -> [])
+               effects
+           in
+           let used = withoutRows (quote tc ctx.lvl opened) in
+           let mentioned =
+             \m -> anyNode used (\n -> match n with | Core.Meta k -> k == m | _ -> False)
+           in
+           let w =
+             (match V.find (\m -> mentioned m and not (V.elem m decided)) made with
+              | Just _ ->
+                  failed cx "clause" "a type argument of `${name}`, not its effect's, is not bound"
+              | None -> ())
+           in (opened, effects)
        | _ -> (fail cx "not-an-operation" name, []))
+
+-- An operation's type without its own row, the last on its spine.
+fun withoutRows (c : Core) : Core =
+  match c with
+  | Core.Pi x icit g r dom cod -> Core.Pi x icit g r dom (withoutRows cod)
+  | Core.Comp t _ -> t
+  | _ -> c
 
 -- The effects an operation's type says it performs, after its explicit
 -- arguments, at a context of `l` slots.
@@ -786,7 +964,8 @@ fun instantiated (cx : Checker s f p) (ctx : Ctx) (ty : Value) (n : Int) : Value
 -- of the operation's own implicit arguments it erases (`erased`), each of
 -- its explicit ones, and its resumption, `k`, which takes what the
 -- operation answers and answers what the `handle` does, as the clause's
--- body does.
+-- body does, performing `resumed`, or what its binder's type says it does.
+-- What the clause performs, and what that type says, if it has one.
 fun clause
     (cx : Checker s f p)
     (ctx : Ctx)
@@ -794,26 +973,41 @@ fun clause
     (opened : Value)
     (erased : Int)
     (result : Value)
-    : () ! { St s | e } =
+    (resumed : Value)
+    : (Value, Maybe Value) ! { St s | e } =
+  let tc = cx.tc in
   match arguments cx ctx c opened erased with
   | Just (c1, rest, res) ->
       (match lambdaOf rest with
        | Just (k, kdom, body) ->
-           let tc = cx.tc in
+           let w = resumption cx c1 kdom res result in
+           let said = M.map (\d -> force tc (eval tc c1.env d)) kdom in
+           -- (its grades as its type says them: how often it uses what it is
+           -- resumed with)
+           let (g, r, performs) =
+             (match said with
+              | Just (Value.Pi y _ g r _ cod) ->
+                  (g, r, Just (snd (splitComp tc (apply tc cod (Va.vvar c1.lvl y)))))
+              | _ -> (omega cx, omega cx, None))
+           in
+           let eff = M.unwrapOr resumed performs in
            let kty =
              Value.Pi
                "_"
                Icit.Explicit
-               (omega cx)
-               (omega cx)
+               g
+               r
                res
-               (Closure.Closure c1.env (quote tc (c1.lvl + 1) result))
+               (Closure.Closure c1.env (quote tc (c1.lvl + 1) (comp tc result eff)))
            in
-           let w = resumption cx c1 kdom res result in
            let c2 = bindVar c1 k kty in
-           check cx c2 body result
-       | None -> failed cx "clause" (shown False rest))
-  | None -> ()
+           let (_, done) = apart cx (\() -> check cx c2 body result) in
+           (
+             eval tc ctx.env (lowered cx c2.lvl ctx.lvl done False),
+             M.map (\x -> eval tc ctx.env (lowered cx (c1.lvl + 1) ctx.lvl x False)) performs
+           )
+       | None -> let w = failed cx "clause" (shown False rest) in (Va.emptyRow (), None))
+  | None -> (Va.emptyRow (), None)
 
 -- A clause's lambdas for its operation's arguments, `erased` implicit ones
 -- and then the explicit ones, bound at their types: the context, what is

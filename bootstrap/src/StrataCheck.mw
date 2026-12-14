@@ -17,7 +17,7 @@ use MeadowBoot.ToStrata (Def, Translated, unsaidIn, counted, countsText)
 use Strata.Core (Core, Builtin)
 use Strata.Hir (Icit)
 use Strata.Value as Va
-use Strata.Tc (Tc)
+use Strata.Tc (Tc, EffectInfo)
 use Strata.Tc as T
 use Strata.Ctx as X
 use Strata.Eval (eval)
@@ -99,6 +99,14 @@ fun kindResult (c : Core) (n : Int) : Maybe Int =
         (V.foldl (\h x -> H.insert (fst x) (eval tc (Va.emptyEnv ()) (snd x)) h) H.empty t.globals)
     in
     let w3 = natives tc all in
+    let w4 =
+      setRef
+        tc.effects
+        (V.foldl
+           (\h x -> match x with | (u, name, ops) -> H.insert u (EffectInfo.EffectInfo name [] ops) h)
+           H.empty
+           t.effects)
+    in
     let cx = checker tc (H.fromVec t.datas) in
     let said = V.map (\(d : Def) -> declaration cx d) t.defs in
     let accepted =

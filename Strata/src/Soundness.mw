@@ -103,7 +103,35 @@ fun world () : [(Int, Core)] =
     (
       19,
       pi "a" Icit.Implicit (Core.Type 0) (to (unitTy ()) (does (v 1) (Core.Opaque 18 "Any")))
-    )
+    ),
+    (20, to (unitTy ()) (does (boolTy ()) (Core.Opaque 21 "Flip"))),
+    (21, Core.LitTy Builtin.Effect),
+    -- `Is b`, a type of what `b` is, `mk : (b : Bool) -> Is b`, and `same`,
+    -- which takes two of one `b`
+    (22, to (boolTy ()) (Core.Type 0)),
+    (23, pi "b" Icit.Explicit (boolTy ()) (Core.App (Core.Opaque 22 "Is") (v 0))),
+    (
+      24,
+      pi
+        "b"
+        Icit.Implicit
+        (boolTy ())
+        (to (Core.App (Core.Opaque 22 "Is") (v 0)) (to (Core.App (Core.Opaque 22 "Is") (v 1)) (int ())))
+    ),
+    (25, pi "b" Icit.Implicit (Core.Type 0) (to (to (unitTy ()) (v 1)) (int ()))),
+    (
+      26,
+      pi
+        "f"
+        Icit.Implicit
+        (to (boolTy ()) (Core.Type 0))
+        (to (to (unitTy ()) (Core.App (v 1) (Core.Lit (Literal.Bool True)))) (int ()))
+    ),
+    (27, pi "a" Icit.Implicit (Core.Type 0) (v 0)),
+    (28, to (Core.Pi "_" Icit.Explicit (Core.GradeLit G.one) (any ()) (int ()) (int ())) (int ())),
+    -- `Pack`, which holds a type
+    (29, Core.Type 1),
+    (30, to (Core.Type 0) (Core.Opaque 29 "Pack"))
   ]
 
 -- The kernel's state, knowing the world.
@@ -120,9 +148,13 @@ fun state () : Tc s () Int ! { St s | e } =
   let w2 =
     setRef
       tc.ctors
-      (Hm.fromVec [(2, CtorInfo.CtorInfo "Z" 1 0 0 0), (3, CtorInfo.CtorInfo "S" 1 1 0 1)])
+      (Hm.fromVec [
+         (2, CtorInfo.CtorInfo "Z" 1 0 0 0),
+         (3, CtorInfo.CtorInfo "S" 1 1 0 1),
+         (30, CtorInfo.CtorInfo "Pack" 29 0 0 1)
+       ])
   in
-  let w3 = setRef tc.datas (Hm.fromVec [(1, [2, 3]), (4, [])]) in
+  let w3 = setRef tc.datas (Hm.fromVec [(1, [2, 3]), (4, []), (22, []), (29, [30])]) in
   let w4 = setRef tc.transparent (Hm.fromVec [(13, (Va.emptyEnv (), 1, int ()))]) in
   let w5 =
     setRef
@@ -131,7 +163,8 @@ fun state () : Tc s () Int ! { St s | e } =
          (10, EffectInfo.EffectInfo "Ask" [Core.Type 0] [11]),
          (12, EffectInfo.EffectInfo "Fam" [to (boolTy ()) (Core.Type 0)] []),
          (15, EffectInfo.EffectInfo "Two" [] [16, 17]),
-         (18, EffectInfo.EffectInfo "Any" [] [19])
+         (18, EffectInfo.EffectInfo "Any" [] [19]),
+         (21, EffectInfo.EffectInfo "Flip" [] [20])
        ])
   in tc
 
@@ -250,3 +283,319 @@ fun aHandleIsToldByItsVariablesNotTheirNames () =
   let d = assertTrue (unify tc 2 (at 1 0) (handles 1)) "is so from then on" in
   let e = assertFalse (unify tc 2 (at 1 0) (handles 0)) "and is no other" in
   assertTrue (unify tc 2 (at 0 1) (handles 0)) "at other variables, another"
+
+-- --- the checker of Core terms -------------------------------------------------
+
+fun clause (op : Int) (erased : Int) (body : Core) : OpClause =
+  OpClause.OpClause op "op" erased body
+
+-- What one operation of `Two` gives is a `Void`, and the handler has a
+-- clause for the other alone.
+@test
+fun aHandlerAnswersEveryOperation () =
+  let first = clause 16 0 (lam "u" (lam "k" (Core.App (v 0) (lit 3)))) in
+  let second = \(answer : Core) -> clause 17 0 (lam "u" (lam "k" answer)) in
+  let body = Core.App (Core.Opaque 17 "vanish") (unit ()) in
+  let a = refuses (void ()) (handling (void ()) body [first]) "`Void`, from what nothing answers" in
+  let whole = Core.Handle body (typedLam "x" (void ()) (lit 0)) [first, second (lit 1)] in
+  accepts (int ()) whole "a clause for each"
+
+-- An operation that gives any type there is, answered at one of them.
+@test
+fun aClauseAnswersAtEveryTypeItsOperationHas () =
+  let body = Core.App (Core.App (Core.Opaque 19 "any") (void ())) (unit ()) in
+  let at = \(erased : Int) (c : Core) -> handling (void ()) body [clause 19 erased c] in
+  let a =
+    refuses
+      (void ())
+      (at 0 (lam "u" (lam "k" (Core.App (v 0) (lit 3)))))
+      "`Void`, from a clause that answers with a number"
+  in
+  let given = Core.Handle body (typedLam "x" (void ()) (lit 0)) in
+  let b =
+    refuses
+      (int ())
+      (given [clause 19 1 (lam "a" (lam "u" (lam "k" (Core.App (v 0) (lit 3)))))])
+      "nor does one that has the type"
+  in
+  accepts (int ()) (given [clause 19 1 (lam "a" (lam "u" (lam "k" (lit 3))))]) "one that answers nothing"
+
+@test
+fun whatAHandleReturnsIsChecked () =
+  let a =
+    refuses
+      (void ())
+      (Core.Handle (lit 1) (Core.Opaque 3 "S") [])
+      "a `return` that is no lambda gives what it gives"
+  in
+  let b =
+    refuses
+      (void ())
+      (Core.Case (Core.Handle (lit 1) (lam "x" (v 0)) []) [])
+      "and one whose binder has no type"
+  in
+  let held = \(ty : Core) -> Core.Let "n" (Core.Handle (lit 1) (lam "x" (Core.Lit (Literal.Bool True))) []) (Core.Runtime (Note.Has ty) (v 0)) in
+  let c = refuses (int ()) (held (int ())) "what it gives is not what the body does" in
+  let d = accepts (boolTy ()) (held (boolTy ())) "but what it gives" in
+  accepts (nat ()) (Core.Handle (zero ()) (Core.Opaque 3 "S") []) "a function for a `return`"
+
+-- A body that asks at two types, with one handler: which asks it answers no
+-- type says.
+@test
+fun aHandlerIsOfOneEffectAtOneType () =
+  let both = Core.Let "n" (askAt (int ())) (askAt (void ())) in
+  let answers = clause 11 0 (lam "u" (lam "k" (Core.App (v 0) (lit 3)))) in
+  let outer = \(inner : Core) -> Core.Handle inner (typedLam "x" (void ()) (lit 0)) [clause 11 0 (lam "u" (lam "k" (lit 1)))] in
+  let a = refuses (int ()) (outer (handling (void ()) both [answers])) "one handler for two asks" in
+  accepts
+    (int ())
+    (Core.Handle (Core.Let "n" (askAt (int ())) (askAt (int ()))) (typedLam "x" (int ()) (v 0)) [answers])
+    "both at one type"
+
+-- `flip : () -> Bool ! Flip`, twice: what one gives is not what the other
+-- does, so no proof that the two are one may be had.
+@test
+fun whatAnEffectGaveIsNotKnownToTypes () =
+  let flip = Core.App (Core.Opaque 20 "flip") (unit ()) in
+  let flips = Core.Row [Core.Opaque 21 "Flip"] [] in
+  let is = \(a : Core) -> Core.App (Core.Opaque 22 "Is") a in
+  let mk = \(a : Core) -> Core.App (Core.Opaque 23 "mk") a in
+  let same = \(a : Core) (p : Core) (q : Core) -> app (Core.Opaque 24 "same") [a, p, q] in
+  let thunk = \(body : Core) -> lam "u" body in
+  let ty = to (unitTy ()) (Core.Comp (int ()) flips) in
+  let a =
+    refuses
+      ty
+      (thunk (Core.Let "x" flip (Core.Let "y" flip (same (v 1) (mk (v 1)) (mk (v 0))))))
+      "two that a `let` names"
+  in
+  let b = refuses ty (thunk (same flip (mk flip) (mk flip))) "two given to a function whose type has them" in
+  let c =
+    accepts ty (thunk (Core.Let "x" flip (same (v 0) (mk (v 0)) (mk (v 0))))) "one is itself"
+  in
+  let d =
+    accepts
+      (int ())
+      (Core.Let "x" (Core.Lit (Literal.Bool True)) (Core.Let "y" (Core.Lit (Literal.Bool True)) (same (v 1) (mk (v 1)) (mk (v 0)))))
+      "and a `let` with no effects is what it was given"
+  in
+  let held = Core.Let "p" (Core.Let "x" flip (mk (v 0))) (lit 1) in
+  refuses ty (thunk held) "nor does what it gave get out in a type"
+
+-- `run : {b : Type} -> (() -> b) -> Int` at `() -> Int ! Any`, whose effects
+-- its type would say nothing of.
+@test
+fun aComputationIsNoTypeArgument () =
+  let performs = lam "u" (Core.App (Core.App (Core.Opaque 19 "any") (int ())) (unit ())) in
+  let run = \(b : Core) (f : Core) -> app (Core.Opaque 25 "run") [b, f] in
+  let effectful = does (int ()) (Core.Opaque 18 "Any") in
+  let a = refuses (int ()) (run effectful performs) "an effect in a type argument" in
+  let fam2 = \(f : Core) (x : Core) -> app (Core.Opaque 26 "runAt") [f, x] in
+  let b = refuses (int ()) (fam2 (lam "b" effectful) performs) "or in a family's" in
+  let c =
+    refuses
+      (to (boolTy ()) (int ()))
+      (lam "b" (app (Core.Opaque 25 "run") [choice (v 0) effectful effectful, app (Core.Opaque 27 "stuck") [to (unitTy ()) (choice (v 1) effectful effectful)]]))
+      "or in what one is in a `case` that waits"
+  in
+  accepts (int ()) (run (int ()) (lam "u" (lit 1))) "a type that has none is one"
+
+-- `2..1`, which holds nothing, is no grade: evaluated to an error, it was
+-- every one.
+@test
+fun anEmptyRangeOfGradesIsNoOther () =
+  let tc = state () in
+  let exact = \n -> Core.GradeLit (G.exact n) in
+  let range = \a b -> eval tc (Va.emptyEnv ()) (Core.GradeRange (exact a) (exact b)) in
+  let a = assertFalse (unify tc 0 (range 2 1) (eval tc (Va.emptyEnv ()) (exact 5))) "`2..1` is not `5`" in
+  let b = assertFalse (unify tc 0 (range 2 1) (range 3 1)) "nor `3..1`" in
+  let c = assertTrue (unify tc 0 (range 2 1) (range 2 1)) "but itself" in
+  assertTrue (unify tc 0 (range 2 2) (eval tc (Va.emptyEnv ()) (exact 2))) "and `2..2` is `2`"
+
+-- A data type whose constructors are not all declared yet: nothing may be
+-- made of there being none.
+@test
+fun aTypeIsNotMatchedOnBeforeItIsWhole () =
+  let tc = state () in
+  let absurd = lam "n" (Core.Case (v 0) []) in
+  let judged =
+    \u -> verdictText (definition (checker tc (ctorsFromTc tc)) (X.empty ()) (to (nat ()) (void ())) (Just absurd))
+  in
+  let a = assertTrue (S.startsWith "rejected" (judged ())) "`Nat` has constructors" in
+  let w = setRef tc.ctors Hm.empty in
+  assertTrue (S.startsWith "rejected" (judged ())) "and is to have them, when none is declared"
+
+-- A function a `handle` gives, which goes on with its body when called: the
+-- `vanish` after the `ask` runs then, where nothing handles it any more.
+@test
+fun resumingDoesWhatTheBodyHasLeftToDo () =
+  let body =
+    Core.Let "n" (askAt (int ())) (Core.App (Core.Opaque 17 "vanish") (unit ()))
+  in
+  let inner =
+    Core.Handle
+      body
+      (typedLam "x" (void ()) (lam "w" (v 1)))
+      [clause 11 0 (lam "u" (lam "k" (lam "w" (app (v 1) [lit 3, unit ()]))))]
+  in
+  let two = Core.Row [Core.Opaque 15 "Two"] [] in
+  let gives = \(t : Core) -> to (unitTy ()) (Core.Comp t two) in
+  let a =
+    refuses (gives (to (unitTy ()) (void ()))) (lam "u" inner) "a function that says it does nothing"
+  in
+  accepts
+    (gives (to (unitTy ()) (Core.Comp (void ()) two)))
+    (lam "u" inner)
+    "and one that says what it does"
+
+-- An alternative that asks at a type the constructor holds: whichever that
+-- is, it is not `String`.
+@test
+fun anEffectSaysNothingOfWhatACaseBinds () =
+  let opened =
+    typedLam
+      "p"
+      (Core.Opaque 29 "Pack")
+      (Core.Case (v 0) [alt 30 "Pack" ["a"] (Core.Let "x" (askAt (v 0)) (lit 1))])
+  in
+  let verdict =
+    said (to (Core.Opaque 29 "Pack") (does (int ()) (askOf (str ())))) (Core.Let "f" opened (v 0))
+  in
+  assertFalse (verdict == "accepted") "`Ask` at a type that is held is none at `String`"
+
+-- --- unknowns --------------------------------------------------------------------
+
+-- An unknown of type `ty`, made where `types` are in scope and applied to all
+-- of them.
+fun unknown (tc : Tc s () Int) (types : [Core]) (ty : Core) : Value ! { St s | e } =
+  let n = V.len types in
+  let scope = \k -> V.foldl (\env i -> Va.push env (Va.vvar i "x")) (Va.emptyEnv ()) (V.range 0 k) in
+  let slots =
+    V.map (\i -> ("x", eval tc (scope i) (V.getOr Core.Error types i))) (V.range 0 n)
+  in
+  let m =
+    T.newMeta
+      tc
+      (MetaInfo.MetaInfo
+         0
+         (Origin.Inferred "a test")
+         (Just (MetaTy.MetaTy slots (V.range 0 n) (eval tc (scope n) ty))))
+  in Value.Flex m (V.map (\i -> Elim.App (Va.vvar i "x")) (V.range 0 n))
+
+fun closed (tc : Tc s () Int) (c : Core) : Value ! { St s | e } = eval tc (Va.emptyEnv ()) c
+
+-- Whether two are taken for the same, with nothing said to be wrong.
+fun agree (tc : Tc s () Int) (l : Int) (a : Value) (b : Value) : Bool ! { St s | e } =
+  unify tc l a b and V.isEmpty (getRef tc.errors)
+
+-- `?a : Type` solved with `?b : Type 1`, and `?b` with `Type`.
+@test
+fun anUnknownIsNoLargerThanOneItIsSolvedWith () =
+  let through = \(of : Value -> Value ! { St s }) ->
+    let tc = state () in
+    let a = unknown tc [] (Core.Type 0) in
+    let b = unknown tc [] (Core.Type 1) in
+    agree tc 0 a (of b) and agree tc 0 b (Value.Type 0)
+  in
+  let arrow = \x -> Value.Pi "_" Icit.Explicit (Value.Grade (Va.polyConstant G.any)) (Value.Grade (Va.polyConstant G.any)) x (Va.Closure.Closure (Va.emptyEnv ()) (int ())) in
+  let a = assertFalse (through (\x -> x)) "`?a = ?b`, and `?b = Type`" in
+  let b = assertFalse (through arrow) "`?a = (?b -> Int)`, and `?b = Type`" in
+  let tc = state () in
+  let small = unknown tc [] (Core.Type 0) in
+  let large = unknown tc [] (Core.Type 1) in
+  let c = assertTrue (agree tc 0 small large and agree tc 0 large (closed tc (int ()))) "`Int` is in `Type`" in
+  let d = assertTrue (agree tc 0 small (closed tc (int ()))) "and is what both are" in
+  let larger = unknown tc [] (Core.Type 1) in
+  let e = assertTrue (agree tc 0 larger (Value.Type 0)) "`?b = Type`, for a `?b : Type 1`" in
+  let into = unknown tc [] (Core.Type 1) in
+  let from = unknown tc [] (Core.Type 0) in
+  assertTrue (agree tc 0 into from and agree tc 0 into (closed tc (nat ()))) "a larger one may be a smaller"
+
+-- `?f : Nat -> Type`, a family, one of whose types is `Type`; and a type that
+-- is in a `case` that waits.
+@test
+fun aFamilyIsNoLargerThanItsKind () =
+  let tc = state () in
+  let f = unknown tc [nat ()] (to (nat ()) (Core.Type 0)) in
+  let at = \i -> match f with | Value.Flex m sp -> Value.Flex m (V.pushBack sp (Elim.App (Va.vvar i "y"))) | other -> other in
+  let a = assertFalse (agree tc 2 (at 1) (Value.Type 0)) "`?f n = Type`" in
+  let tc = state () in
+  let b = unknown tc [boolTy ()] (Core.Type 0) in
+  let scope = Va.push (Va.emptyEnv ()) (Va.vvar 0 "b") in
+  assertFalse
+    (agree tc 1 b (eval tc scope (choice (v 0) (Core.Type 0) (int ()))))
+    "`case b of { True -> Type; .. }`"
+
+-- An unknown is given nothing that clearly has another type than its own.
+@test
+fun anUnknownIsWhatItsTypeSays () =
+  let tc = state () in
+  let is = \b -> Core.App (Core.Opaque 22 "Is") (Core.Lit (Literal.Bool b)) in
+  let held = \b -> Value.Rigid 0 "p" [] in
+  let a = assertFalse (agree tc 0 (unknown tc [] (int ())) (Value.Lit (Literal.Str "no"))) "a `String` for an `Int`" in
+  let b = assertFalse (agree tc 0 (unknown tc [] (nat ())) (Value.Lit (Literal.Int 1))) "an `Int` for a `Nat`" in
+  let c = assertFalse (agree tc 1 (unknown tc [is True] (is False)) (held True)) "an `Is True` for an `Is False`" in
+  let d = assertTrue (agree tc 1 (unknown tc [is True] (is True)) (held True)) "one of its own type" in
+  let e = assertTrue (agree tc 0 (unknown tc [] (nat ())) (closed tc (succ (zero ())))) "a constructor" in
+  assertTrue
+    (agree tc 0 (unknown tc [] (Core.App (Core.Opaque 13 "intAt") (Core.Lit (Literal.Bool True)))) (Value.Lit (Literal.Int 1)))
+    "what its type unfolds to"
+
+-- `run : {b : Type} -> (() -> b) -> Int` at `() -> Int ! Any`.
+@test
+fun anUnknownTypeIsNoComputation () =
+  let tc = state () in
+  let b = unknown tc [] (Core.Type 0) in
+  let a = assertFalse (agree tc 0 b (closed tc (does (int ()) (Core.Opaque 18 "Any")))) "`?b = Int ! Any`" in
+  let tc = state () in
+  let b = unknown tc [] (Core.Type 0) in
+  let row = unknown tc [] (Core.LitTy Builtin.Effect) in
+  let e = assertTrue (agree tc 0 b (Value.Comp (closed tc (int ())) row)) "one whose effects are not known has none" in
+  let f = assertTrue (agree tc 0 b (closed tc (int ()))) "so it is the type" in
+  assertFalse (agree tc 0 row (closed tc (Core.Row [Core.Opaque 18 "Any"] []))) "and has none from then on"
+
+-- --- what is right, and was refused --------------------------------------------
+
+-- `?n x y`, of type `Is x`, met where `y` is not in scope: it is kept to `x`,
+-- which is all that its type has.
+@test
+fun anUnknownIsKeptToWhatItsTypeNeeds () =
+  let tc = state () in
+  let is = \i -> Core.App (Core.Opaque 22 "Is") (v i) in
+  let outer = unknown tc [boolTy ()] (is 0) in
+  let inner = unknown tc [boolTy (), boolTy ()] (is 1) in
+  let a = assertTrue (agree tc 2 outer inner) "`?m x = ?n x y`, of type `Is x`" in
+  let tc = state () in
+  let outer = unknown tc [boolTy ()] (is 0) in
+  let inner = unknown tc [boolTy (), boolTy ()] (is 0) in
+  assertFalse (agree tc 2 outer inner) "but not at `Is y`, which has what is dropped"
+
+-- `pick : (b : Bool) -> Of b; pick True = 3; pick False = "no"`, where `Of`
+-- is a `case`: each alternative knows which `b` it is.
+@test
+fun aBoolsAlternativeKnowsWhichItIs () =
+  let of = \(b : Core) -> choice b (int ()) (str ()) in
+  let ty = pi "b" Icit.Explicit (boolTy ()) (of (v 0)) in
+  let no = Core.Lit (Literal.Str "no") in
+  let a = accepts ty (lam "b" (choice (v 0) (lit 3) no)) "at each its own type" in
+  let b = refuses ty (lam "b" (choice (v 0) no (lit 3))) "and not the other's" in
+  accepts
+    (pi "b" Icit.Explicit (boolTy ()) (to (of (v 0)) (of (v 1))))
+    (lam "b" (lam "x" (choice (v 1) (Core.App (Core.App (Core.Prim Prim.IntAdd) (v 0)) (lit 1)) (v 0))))
+    "what was bound before too"
+
+-- A resumption used once, as the elaborator has it, given where a function
+-- that uses its argument once is wanted.
+@test
+fun aResumptionIsOfTheTypeItsBinderSays () =
+  let once = Core.Pi "_" Icit.Explicit (Core.GradeLit G.one) (any ()) (int ()) (int ()) in
+  let keep = Core.App (Core.Opaque 28 "keep") (v 0) in
+  let handled =
+    \(kdom : Core) ->
+      Core.Handle
+        (askAt (int ()))
+        (typedLam "x" (int ()) (v 0))
+        [clause 11 0 (lam "u" (typedLam "k" kdom keep))]
+  in
+  let a = accepts (int ()) (handled once) "`k : [1] Int -> Int`" in
+  refuses (int ()) (handled (to (int ()) (int ()))) "and unrestricted where it says so"

@@ -12,7 +12,7 @@ use Strata.Value (Value, Elim)
 use Strata.Value as Va
 use Strata.Eval (eval, quote, vsplice)
 use Strata.Unify (unify, subtype)
-use Strata.Tc (MetaInfo, Origin, CtorInfo)
+use Strata.Tc (MetaInfo, Origin, CtorInfo, EffectInfo)
 use Strata.Tc as T
 use Strata.Ctx as X
 use Strata.Check (checker, ctorsFromTc, definitionAllowing, verdictText)
@@ -362,6 +362,7 @@ fun saidAllowing (ty : Core) (term : Core) (allowed : Core) : String ! { St s | 
          (29, (Va.emptyEnv (), 1, sizeOfCase ()))
        ])
   in
+  let w5 = setRef tc.effects (Hm.fromVec [(10, EffectInfo.EffectInfo "Ask" [] [11])]) in
   let cx = checker tc (ctorsFromTc tc) in
   verdictText (definitionAllowing cx (X.empty ()) ty (Just term) (eval tc (Va.emptyEnv ()) allowed))
 

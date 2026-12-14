@@ -433,6 +433,48 @@ fun rowItem (tc : Tc s f p) (r : Row) (item : Value) : Row ! { St s | e } =
   | Value.Comp t e -> (t, e)
   | _ -> (v, Va.emptyRow ())
 
+-- The effects of a type that is a computation's, `Int ! Abort`, or may turn
+-- out to be one: under the variables of a family of types, and in what a
+-- `case` that waits gives. A type variable stands for the type of a value, and
+-- a computation is no value, so it is none of these: `(() -> b) -> Int` at `b
+-- = Int ! Abort` would say nothing of what calling its argument does.
+@pub fun computes (tc : Tc s f p) (l : Int) (v : Value) : Maybe Value ! { St s | e } = computesIn tc l v []
+
+fun computesIn (tc : Tc s f p) (l : Int) (v : Value) (seen : [Int]) : Maybe Value ! { St s | e } =
+  let waiting =
+    \sp ->
+      V.foldl
+        (\acc e ->
+          match (acc, e) with
+          | (Just _, _) -> acc
+          | (None, Elim.Case env alts) ->
+              V.foldl
+                (\acc2 alt ->
+                  match (acc2, alt) with
+                  | (Just _, _) -> acc2
+                  | (None, CaseAlt.CaseAlt _ _ vars body) ->
+                      let n = V.len vars in
+                      let inner = V.foldl (\en i -> Va.push en (Va.vvar (l + i) "_")) env (V.range 0 n) in
+                      computesIn tc (l + n) (eval tc inner body) seen)
+                None
+                alts
+          | _ -> None)
+        None
+        sp
+  in
+  match force tc v with
+  | Value.Comp _ e -> Just e
+  | Value.Lam x body -> computesIn tc (l + 1) (apply tc body (Va.vvar l x)) seen
+  | Value.Rigid _ _ sp -> waiting sp
+  | Value.Stuck _ sp -> waiting sp
+  | Value.Opaque u _ sp ->
+      (match waiting sp with
+       | Just e -> Just e
+       | None ->
+           if V.elem u seen then None
+           else (match unfoldStuck tc u sp with | Just made -> computesIn tc l made (V.pushBack seen u) | None -> None))
+  | _ -> None
+
 -- --- grades ------------------------------------------------------------------
 
 -- A grade value as a polynomial: its normal form, or itself as an atom.
@@ -455,15 +497,17 @@ fun isStale (tc : Tc s f p) (p : Poly) : Bool ! { St s | e } =
     (Va.polyZero ())
     (Va.polyTerms p)
 
--- `lo..hi`: a constant between constants (an error if empty, which the
--- elaborator reports), and otherwise waiting.
+-- `lo..hi`: a constant between constants, and otherwise waiting. An empty one,
+-- `2..1`, which the elaborator reports where it is written, waits for good: it
+-- may come of putting numbers for variables in a type, and is no grade there
+-- is, where an error would be any of them.
 @pub fun gradeRange (tc : Tc s f p) (lo : Value) (hi : Value) : Value ! { St s | e } =
   let (lp, hp) = (toPoly tc lo, toPoly tc hi) in
   match (Va.asConstant lp, Va.asConstant hp) with
   | (Just a, Just b) ->
       (match G.range a b with
        | Just g -> Va.polyValue (Va.polyConstant g)
-       | None -> Value.Error)
+       | None -> Value.GradeRange (Va.polyValue lp) (Va.polyValue hp))
   | _ -> Value.GradeRange (Va.polyValue lp) (Va.polyValue hp)
 
 -- A polynomial read back as a sum of products, given how to read an atom.

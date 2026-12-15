@@ -238,6 +238,12 @@ fn install_offers_the_channels_or_a_version_typed_in() {
     assert_eq!(press(&mut app, KeyCode::Enter), install("nightly"));
     app.finished(Ok(String::new()));
 
+    press(&mut app, KeyCode::Char('i'));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(press(&mut app, KeyCode::Enter), install("edge"));
+    app.finished(Ok(String::new()));
+
     // Typing goes to the version, and what a tag cannot hold is not taken.
     press(&mut app, KeyCode::Char('i'));
     typed(&mut app, "0.4/.0 ");
@@ -246,6 +252,7 @@ fn install_offers_the_channels_or_a_version_typed_in() {
 
     // Nothing typed is not an install; Esc goes back.
     press(&mut app, KeyCode::Char('i'));
+    press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down);
     assert_eq!(press(&mut app, KeyCode::Enter), None);
@@ -1256,7 +1263,8 @@ fn newest_releases_are_marked_recommended_and_latest_and_offered_when_not_instal
             _,
             Tags {
                 recommended: true,
-                latest: false
+                latest: false,
+                edge: false
             }
         )
     ));

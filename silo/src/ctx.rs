@@ -151,6 +151,10 @@ pub struct Ctx {
     /// Whose the sockets this thread opens are (`meadow_rt::net::owning`):
     /// closed when it ends.
     pub owner: u64,
+    /// `stacks`, for those of `main`'s size: see `segments::LARGE`.
+    pub(crate) large_stacks: Vec<corosensei::stack::DefaultStack>,
+    /// How many more of those this thread may make: none but on `main`.
+    pub(crate) large_left: usize,
 }
 
 // Safety: a context is used by one OS thread at a time -- the one running its
@@ -188,6 +192,8 @@ impl Ctx {
             next_exit: 0,
             ending: None,
             owner: meadow_rt::net::new_owner(),
+            large_stacks: Vec::new(),
+            large_left: 0,
         });
         c.spill_at = c.spill.as_mut_ptr();
         c

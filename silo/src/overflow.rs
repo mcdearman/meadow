@@ -4,8 +4,9 @@
 //! that its `main` installs; a program of Silo's has a `main` of its own, in
 //! C, so that handler is never there, and a stack overflow ends the process
 //! with `0xC00000FD` and not a word. This handler says it happened, on which
-//! stack -- how deep it had got and how much it was given, which tells the
-//! main thread's gigabyte from a green thread's or a segment's -- and with
+//! stack -- how deep it had got and how much it was given: a gigabyte for the
+//! main thread and the first few handlers' segments on it, 256 MiB for a green
+//! thread and any other segment -- and with
 //! `MEADOW_SILO_OVERFLOW_TRACE` set, the words on the stack that point into
 //! the executable, as offsets in it: the return addresses of the frames it
 //! holds, among other things, which a linker's map turns into names. With it

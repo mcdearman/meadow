@@ -32,15 +32,13 @@
 //! context ([`Suspended::nested`]) rather than in the frame.
 
 use crate::heap::{self, Word};
+use crate::sched::{MAIN, THREAD};
 use crate::value::Val;
-use corosensei::stack::DefaultStack;
+use corosensei::stack::{DefaultStack, Stack};
 use corosensei::{Coroutine, CoroutineResult, Yielder};
 use meadow_rt::Prim;
 use meadow_rt::desc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-/// A segment's stack: reserved, and committed as it is touched.
-const SEGMENT: usize = 256 << 20;
 
 /// What a segment says when it suspends: an operation wants the continuation
 /// up to the handler whose target is `target`, and `then` is what runs on
@@ -173,26 +171,68 @@ pub(crate) fn escaped() -> ! {
     )
 }
 
-/// How many finished segments' stacks a thread keeps to use again.
+/// How many finished segments' stacks a thread keeps to use again, beside
+/// the [`LARGE`].
 const POOL: usize = 4;
 
-/// A stack for a segment: one kept from a segment that has finished, or a
-/// new one.
-pub(crate) fn take_stack(size: usize) -> DefaultStack {
-    if size == SEGMENT
-        && let Some(s) = cx().stacks.pop()
+/// How many of the segments on `main` have a stack as large as `main`'s own,
+/// so that recursion goes as deep inside a handler as outside one; the rest,
+/// and every segment of another thread, have a green thread's.
+///
+/// What this is for is the handlers a program puts around its work, one for
+/// each effect it answers, which are entered first and stay: eight leaves
+/// room for several. It is not for a program that keeps thousands of
+/// continuations, whose segments each hold a frame or two. Large stacks by
+/// the thousand are slow to make on Windows -- twenty thousand took twelve
+/// seconds, where small ones take 0.6 -- and use up the address space four
+/// times as fast.
+pub(crate) const LARGE: usize = 8;
+
+/// A stack for a segment: large if this thread has one to spare or may still
+/// make one, and otherwise small -- one kept from a segment that has finished,
+/// or a new one.
+fn take_stack() -> DefaultStack {
+    let c = cx();
+    if let Some(s) = c.large_stacks.pop() {
+        return s;
+    }
+    if c.large_left == 0
+        && let Some(s) = c.stacks.pop()
     {
         return s;
     }
-    DefaultStack::new(size)
+    new_stack()
+}
+
+/// A new stack, large if this thread may still make one. Where the system
+/// refuses a large one -- a limit on the address space, or on what may be
+/// committed -- a small one does.
+#[cold]
+fn new_stack() -> DefaultStack {
+    let c = cx();
+    if c.large_left > 0 {
+        if let Ok(s) = DefaultStack::new(MAIN) {
+            c.large_left -= 1;
+            return s;
+        }
+        // Not asked for again, at every `handle`.
+        c.large_left = 0;
+    }
+    DefaultStack::new(THREAD)
         .unwrap_or_else(|e| crate::fail(&format!("could not make a stack segment: {e}")))
 }
 
-/// Keep `stack` for the next segment, if there is room.
+/// Keep `stack` for the next segment. A large one is always kept: there are
+/// [`LARGE`] at most, they are asked for first, and one made again for every
+/// turn of a loop would cost more than a small one does. A small one is kept
+/// if there is room.
 fn give_stack(stack: DefaultStack) {
-    let pool = &mut cx().stacks;
-    if pool.len() < POOL {
-        pool.push(stack);
+    let c = cx();
+    // Both ends of the whole reservation, whatever is committed of it.
+    if stack.base().get() - stack.limit().get() >= MAIN {
+        c.large_stacks.push(stack);
+    } else if c.stacks.len() < POOL {
+        c.stacks.push(stack);
     }
 }
 
@@ -221,8 +261,8 @@ pub extern "C" fn meadow_enter(target: Word, body: Word) -> Word {
     let record: [i64; 4] = [crate::shadow::head() as i64, 1, after as i64, desc::REF];
     crate::shadow::set(record.as_ptr() as Word);
     LIVE.fetch_add(1, Ordering::Relaxed);
-    let stack = take_stack(SEGMENT);
-    let base = corosensei::stack::Stack::base(&stack).get();
+    let stack = take_stack();
+    let base = stack.base().get();
     let segment = Coroutine::with_stack(stack, move |y: &Yielder<Down, Up>, _: Down| {
         cx().running.push(y as *const _ as *const ());
         cx().levels.push(crate::trace::Level {

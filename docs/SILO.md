@@ -556,7 +556,8 @@ to its handler, `Reattach` where the resumption puts it back, and
 On the native stack those are switches between **stack segments**:
 
 - `Enter` runs the handled body on a segment of its own. When the body returns,
-  the segment is finished and control is back on the handler's.
+  the segment is finished and control is back on the handler's. How large its
+  stack is, see "The first segments on `main` are large" below.
 - `Detach` suspends the body's segment where it is, and runs the rest of the
   operation -- building the resumption, calling the clause -- on the handler's
   segment. The code after it is compiled as a function of its own, which the
@@ -585,6 +586,25 @@ in its place. When the value is produced, whichever stack produces it returns,
 the segment is over, and the runtime carries on with the continuation it took,
 on the stack the `handle` began on. Before this, a program that handled in a
 loop slowed down as it went, with an unfinished segment for every turn.
+
+**The first segments on `main` are large.** A segment's stack is 256 MiB, a
+green thread's size, but up to eight at a time of those on `main` have a
+gigabyte, as `main` itself has. So recursion goes as deep inside the handlers
+a program puts around its work as outside them; when every segment was 256 MiB,
+a program whose entry ran under a handler overflowed at a quarter of the depth
+it reached without one. Those handlers are entered first and stay, one for each
+effect the program answers, and eight leaves room for several. A segment made
+while eight large ones are in use -- a ninth handler nested, or one entered
+while that many continuations are kept -- has 256 MiB. Not all are large
+because a program may keep continuations by the thousand, each a segment with a
+frame or two on it: Windows takes twelve seconds to make twenty thousand
+gigabyte stacks, and 0.6 to make as many of 256 MiB, and four times as many of
+those fit in the address space. A large stack is kept, once made, until the
+program ends, with what memory it has touched, and is the first to be used
+again. Where the system refuses one,
+a 256 MiB one does instead: Linux counts the whole of a stack against a limit
+on the address space (`ulimit -v`), and against what may be committed when
+overcommit is off, though memory is used only as it is touched.
 
 **A clause that resumes last is resumed by its handler.** The handler runs a
 clause from its `drive` frame, on its own stack, and a resumption called there
@@ -710,9 +730,9 @@ nothing to commit.
 
 **Stacks are pooled.** A segment's or a thread's stack is reserved memory with
 guard pages, which is most of what making one costs, so a finished one is kept
-to be used again: a few per thread for segments, a couple per core for
-threads. A program whose every transaction is a `handle` spent eight times
-longer making stacks than working before this.
+to be used again: a few per thread for segments, and on `main` the large ones
+besides; a couple per core for threads. A program whose every transaction is a
+`handle` spent eight times longer making stacks than working before this.
 
 What a thread's context holds, it reaches through one accessor that is never
 inlined (`ctx::get`). A thread that waits can carry on on another OS thread,

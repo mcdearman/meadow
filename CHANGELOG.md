@@ -310,6 +310,10 @@ last release is under _Unreleased_.
 
 ### Added
 
+- `meadowup` installs Idyll on Android (Termux on a phone), as it does Meadow,
+  from a release that carries a build for it. Android is an experimental
+  target of Idyll's: a release without one says so, rather than Idyll being
+  refused on a phone before any release is looked at.
 - `meadowup` warns when the program your shell would run is not the one it
   installed: another `idyll` or `meadow` earlier on the `PATH` -- an Idyll
   built from source into `~/.idyll/bin`, say -- runs in its place, and an

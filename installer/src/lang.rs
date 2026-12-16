@@ -118,7 +118,9 @@ const MEADOW_TARGETS: &[(&str, Support)] = &[
     ("aarch64-linux-android", Support::Built),
 ];
 
-/// Idyll's: fewer, and two of them experimental.
+/// Idyll's: fewer, and some of them experimental. Android (Termux on a phone)
+/// is experimental: a release that carries a build for it is installed from,
+/// as Meadow's is, and one that does not says so.
 const IDYLL_TARGETS: &[(&str, Support)] = &[
     ("x86_64-unknown-linux-gnu", Support::Built),
     ("x86_64-pc-windows-msvc", Support::Built),
@@ -126,7 +128,7 @@ const IDYLL_TARGETS: &[(&str, Support)] = &[
     ("x86_64-apple-darwin", Support::Experimental),
     ("aarch64-unknown-linux-gnu", Support::Experimental),
     ("aarch64-pc-windows-msvc", Support::Missing("ARM Windows")),
-    ("aarch64-linux-android", Support::Missing("Android")),
+    ("aarch64-linux-android", Support::Experimental),
 ];
 
 /// Every tool, in the order they are listed: Meadow first.
@@ -493,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn idyll_has_no_build_for_arm_windows_or_android_and_says_so() {
+    fn idyll_has_no_build_for_arm_windows_and_android_is_experimental() {
         assert_eq!(Lang::Idyll.repo(), "meadow-lang/idyll");
         assert_eq!(
             Lang::Idyll.asset("aarch64-apple-darwin"),
@@ -509,14 +511,15 @@ mod tests {
         );
         let said = Lang::Idyll.unsupported("aarch64-pc-windows-msvc").unwrap();
         assert!(said.contains("ARM Windows"), "{said}");
-        let said = Lang::Idyll.unsupported("aarch64-linux-android").unwrap();
-        assert!(said.contains("Android"), "{said}");
+        // On a phone, as Meadow is: installed from a release that has a
+        // build for it, rather than refused before a release is looked at.
+        assert_eq!(
+            Lang::Idyll.support("aarch64-linux-android"),
+            Support::Experimental
+        );
+        assert_eq!(Lang::Idyll.unsupported("aarch64-linux-android"), None);
+        assert_eq!(Lang::IdyllFmt.unsupported("aarch64-linux-android"), None);
         assert_eq!(Lang::Idyll.unsupported("x86_64-unknown-linux-gnu"), None);
         assert_eq!(Lang::Meadow.unsupported("aarch64-linux-android"), None);
-        assert!(
-            Lang::IdyllFmt
-                .unsupported("aarch64-linux-android")
-                .is_some()
-        );
     }
 }

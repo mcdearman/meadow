@@ -13,10 +13,10 @@
 //! --install-extension`. Where there is no such command, the file is kept
 //! in `~/.meadow/extensions` and what is said is how to install it by hand.
 
+use crate::Provenance;
 use crate::lang::Lang;
 use crate::release::{LookupError, Release, Releases};
 use crate::toolchains::{self, Note};
-use crate::{Channel, NIGHTLY_TAG, Provenance};
 use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -134,10 +134,7 @@ pub fn sources(home: &Path, lang: Lang) -> Vec<Option<String>> {
     {
         tags.push(Some(tag.clone()));
     }
-    let channel = match toolchains::channel(home, lang) {
-        Channel::Stable => None,
-        Channel::Nightly => Some(NIGHTLY_TAG.to_string()),
-    };
+    let channel = toolchains::channel(home, lang).tag().map(str::to_string);
     if !tags.contains(&channel) {
         tags.push(channel);
     }

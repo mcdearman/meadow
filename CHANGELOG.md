@@ -322,6 +322,15 @@ last release is under _Unreleased_.
 - An `@export` function may take and answer a `Std.Ffi.Ptr`, which C passes
   as the address it is (`void *`): a host hands a Meadow function a buffer,
   and Meadow reads and writes it through `Std.Ffi`.
+- `meadowup` knows the `edge` channel: `master` and finished work not merged
+  or reviewed yet, published under the tag `edge` whenever the branch `edge`
+  changes. `meadowup install edge`, `meadowup install idyll edge` and
+  `meadowup default edge` follow it, `update` brings its newest build, and
+  `meadowup install nightly` goes back. An edge build is named and listed as
+  `edge-<day>-<commit>`, not as the nightly its release's name makes it look
+  like, and one an earlier `meadowup` installed as `nightly-<day>-<commit>` is
+  renamed. It meets an Idyll's `meadow nightly <day>` as a nightly of its day
+  would. `meadowup tui` lists each tool's newest edge build, and offers it.
 - The REPL can `use` any package of the meadow-lang organisation on GitHub
   without a project: the first time an entry names a package it does not
   have, as in `use Semver`, it looks the repository up with

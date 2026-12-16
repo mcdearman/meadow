@@ -508,23 +508,37 @@ pub fn recorded_whole(home: &Path) -> bool {
 }
 
 /// Which releases `meadowup update` follows, as rustup's channels: `stable`,
-/// the newest release with a version, or `nightly`, the build of `master`
-/// published under the tag [`NIGHTLY_TAG`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// the newest release with a version; `nightly`, the build of `master`
+/// published under the tag [`NIGHTLY_TAG`]; or `edge`, `master` with work not
+/// merged yet, published under the tag [`EDGE_TAG`]. In that order, the
+/// order the TUI lists them in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Channel {
     Stable,
     Nightly,
+    Edge,
 }
 
 /// The tag the nightly build is published under. It moves; a version's tag
 /// does not.
 pub const NIGHTLY_TAG: &str = "nightly";
 
+/// The tag the edge build is published under: the branch `edge`, which is
+/// `master` and work not merged or reviewed yet. It moves, as the nightly's
+/// does. Its release is named as a nightly's is, `nightly <day> <commit>`, so
+/// that a meadowup that knows no edge can still tell one build of it from the
+/// next; it is the tag that says it is an edge build.
+pub const EDGE_TAG: &str = "edge";
+
 impl Channel {
+    /// Every channel, in order.
+    pub const ALL: [Channel; 3] = [Channel::Stable, Channel::Nightly, Channel::Edge];
+
     pub fn named(name: &str) -> Option<Channel> {
         match name {
             "stable" => Some(Channel::Stable),
             "nightly" => Some(Channel::Nightly),
+            "edge" => Some(Channel::Edge),
             _ => None,
         }
     }
@@ -533,7 +547,23 @@ impl Channel {
         match self {
             Channel::Stable => "stable",
             Channel::Nightly => "nightly",
+            Channel::Edge => "edge",
         }
+    }
+
+    /// The tag its builds are published under, for a channel of one moving
+    /// tag; `None` for stable, whose newest is the newest release.
+    pub fn tag(self) -> Option<&'static str> {
+        match self {
+            Channel::Stable => None,
+            Channel::Nightly => Some(NIGHTLY_TAG),
+            Channel::Edge => Some(EDGE_TAG),
+        }
+    }
+
+    /// The channel whose moving tag `tag` is: `nightly`, `edge`.
+    pub fn of_tag(tag: &str) -> Option<Channel> {
+        Channel::ALL.into_iter().find(|c| c.tag() == Some(tag))
     }
 }
 

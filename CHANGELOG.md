@@ -310,6 +310,12 @@ last release is under _Unreleased_.
 
 ### Added
 
+- `meadowup` warns when the program your shell would run is not the one it
+  installed: another `idyll` or `meadow` earlier on the `PATH` -- an Idyll
+  built from source into `~/.idyll/bin`, say -- runs in its place, and an
+  update seems to change nothing. It says which, what it says its version
+  is, and to remove it or put meadowup's `bin` first. After `install`,
+  `update`, `default` and `install bundle`, and in `meadowup show`.
 - The REPL can `use` any package of the meadow-lang organisation on GitHub
   without a project: the first time an entry names a package it does not
   have, as in `use Semver`, it looks the repository up with

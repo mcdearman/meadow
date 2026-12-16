@@ -5408,12 +5408,15 @@ fn exports_are_called_from_c(runtime: &str, hosts: &[&[&str]]) {
     .expect("a manifest");
     std::fs::write(
         lib.join("src").join("Main.mw"),
-        "use Std.Ffi as Ffi\nuse Std.Ffi (Arg)\n\n\
+        "use Std.Ffi as Ffi\nuse Std.Ffi (Arg)\nuse Std.Collections.Vector as V\n\n\
          @export\nfun twice (x : Int32) : Int32 = x * 2\n\n\
          @export(lib_half)\nfun half (x : Float) : Float = x * 0.5\n\n\
          @export\nfun same32 (x : Float32) : Float32 = x\n\n\
          @export\nfun add (a : Int) (b : Int) : Int = a + b\n\n\
          @export\nfun broken (x : Int) : Int = x / (x - x)\n\n\
+         @export\nfun second (p : Ffi.Ptr) : Ffi.Ptr = Ffi.offset p 8\n\n\
+         @export\nfun summed (n : Int) (p : Ffi.Ptr) : Int ! Process =\n  \
+         match Ffi.readInts p 8 n with | Ok xs -> V.sum xs | Err _ -> 0 - 1\n\n\
          @export\nfun guarded (x : Int) : Int ! Process =\n  \
          match Ffi.own () with\n  \
          | Err _ -> 0\n  \
@@ -5516,7 +5519,8 @@ fn exports_are_called_from_c(runtime: &str, hosts: &[&[&str]]) {
 }
 
 /// An `@export` C could not call is refused by name: one answering what C
-/// cannot take, and one under a name every library keeps for its host.
+/// cannot take, one taking what C cannot pass, and one under a name every
+/// library keeps for its host.
 #[test]
 fn an_export_c_cannot_take_or_under_a_hosts_name_is_refused() {
     let root = meadow_scratch::scratch!("meadowboot-exports-refused-{}", std::process::id());
@@ -5532,6 +5536,7 @@ fn an_export_c_cannot_take_or_under_a_hosts_name_is_refused() {
         "@export\nfun meadow_failed () : Int = 1\n\n\
          @export(meadow_failure_message)\nfun message (x : Int) : Int = x\n\n\
          @export\nfun named () : String = \"no\"\n\n\
+         @export\nfun takes (n : Int) (s : String) : Int = n\n\n\
          @export(fine)\nfun ok (x : Int) : Int = x\n",
     )
     .expect("the library's source");
@@ -5561,6 +5566,13 @@ fn an_export_c_cannot_take_or_under_a_hosts_name_is_refused() {
         said.contains("`@export` of `named`: what it answers is not something C can take"),
         "{said}"
     );
+    // A parameter C cannot pass is refused too, where it was left out of
+    // the library without a word.
+    assert!(
+        said.contains("`@export` of `takes`: its parameter 2 is not something C can pass"),
+        "{said}"
+    );
+    assert!(!said.contains("parameter 1"), "{said}");
     assert!(!said.contains("`fine`"), "{said}");
 }
 
@@ -5584,6 +5596,8 @@ typedef int64_t (*int2_fn)(int64_t, int64_t);
 typedef int32_t (*failed_fn)(void);
 typedef size_t (*message_fn)(char *, size_t);
 typedef void (*quiet_fn)(int32_t);
+typedef void *(*ptr_fn)(void *);
+typedef int64_t (*sum_fn)(int64_t, void *);
 
 int main(int argc, char **argv) {
     void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
@@ -5594,6 +5608,13 @@ int main(int argc, char **argv) {
     message_fn message = (message_fn)dlsym(lib, "meadow_failure_message");
     quiet_fn quiet = (quiet_fn)dlsym(lib, "meadow_failures_quiet");
     if (!broken || !add || !failed || !message || !quiet) { printf("missing\n"); return 1; }
+
+    /* A pointer goes in as the address it is, and comes back as one. */
+    ptr_fn second = (ptr_fn)dlsym(lib, "second");
+    sum_fn summed = (sum_fn)dlsym(lib, "summed");
+    if (!second || !summed) { printf("missing pointers\n"); return 1; }
+    int64_t xs[3] = {40, 1, 1};
+    printf("pointers %d %lld\n", second(&xs[0]) == (void *)&xs[1], (long long)summed(3, xs));
 
     printf("before %d\n", failed());
     int64_t r = broken(7);
@@ -5644,6 +5665,9 @@ int main(int argc, char **argv) {
             .unwrap_or_else(|| panic!("no `{start}` line in:\n{said}{err}"))
             .to_string()
     };
+    // Meadow read the C array through the pointer, and gave back the
+    // address of its second element.
+    assert_eq!(line("pointers"), "pointers 1 42", "{said}{err}");
     assert_eq!(line("before"), "before 0", "{said}{err}");
     let broken = line("broken");
     assert!(

@@ -99,6 +99,31 @@ the message for `Std.Ffi.failure` on that OS thread; C goes on. On ELF a
 library is linked `-Bsymbolic`, so that it calls its own runtime whatever else
 is loaded.
 
+#### Pointers
+
+A `Std.Ffi.Ptr` crosses as the address it is: an export taking or answering
+one is, to C, a function of a pointer-sized integer, which the C host declares
+as `void *` (the two are passed alike on every target Meadow builds for).
+
+```meadow
+@export
+fun summed (n : Int) (p : Ffi.Ptr) : Int ! Process =
+  match Ffi.readInts p 8 n with
+  | Ok xs -> V.sum xs
+  | Err _ -> 0 - 1
+```
+
+```c
+int64_t summed(int64_t n, void *p);
+```
+
+Cut holds a `Ptr` as a constructor of an `i64`, so MeadowBoot writes, for
+each such export, a definition C calls in its place: it makes each address a
+`Ptr`, calls the function, and answers a `Ptr` it is given as its address
+(`ptrWrapper` in `bootstrap/src/Compiler.mw`). The runtimes see only `i64`s.
+An export taking or answering anything else C cannot pass -- a `String`, a
+list, a record -- is refused, naming the export and the parameter.
+
 #### What a host asks of a library
 
 Besides its exports, every library -- Glade's and Silo's alike -- has three C

@@ -33,8 +33,9 @@
 //! Its colours are GHCup's idea of a toolchain list: a bar across the top, the
 //! selected line highlighted, green for what is installed and bold green for
 //! the default, yellow for the newest stable release (recommended), cyan for
-//! the newest nightly (latest), and dim for what is not installed; and the
-//! keys at the foot picked out from what they do. The marks (`✔✔`, `✔`, `✗`)
+//! the newest nightly (latest), magenta for the newest edge build (edge), and
+//! dim for what is not installed; and the keys at the foot picked out from
+//! what they do. The marks (`✔✔`, `✔`, `✗`)
 //! say the same without colour, which is what there is under `NO_COLOR` (see
 //! [`crate::colour`]). Where there is no terminal to draw in -- a pipe, or a
 //! dumb terminal -- the list is printed once instead, as plain text.
@@ -62,10 +63,10 @@
 //! how it is tested.
 
 use crate::lang::{self, Lang};
-use crate::release::{Download, GitHub, Release, Releases};
+use crate::release::{Download, GitHub, LookupError, Release, Releases};
 use crate::toolchains::{self, Build, Came, Manager, Note, Request, Step};
 use crate::vscode::{self, Editors};
-use crate::{Channel, NIGHTLY_TAG, OnPath};
+use crate::{Channel, OnPath};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -425,11 +426,12 @@ fn installed(
 }
 
 /// What a release is to the list: the newest stable one is recommended,
-/// the newest nightly the latest.
+/// the newest nightly the latest, and the newest edge build the edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Tags {
     recommended: bool,
     latest: bool,
+    edge: bool,
 }
 
 impl Tags {
@@ -437,6 +439,7 @@ impl Tags {
         Tags {
             recommended: channel == Channel::Stable,
             latest: channel == Channel::Nightly,
+            edge: channel == Channel::Edge,
         }
     }
 
@@ -444,6 +447,7 @@ impl Tags {
         Tags {
             recommended: self.recommended || other.recommended,
             latest: self.latest || other.latest,
+            edge: self.edge || other.edge,
         }
     }
 }
@@ -570,7 +574,7 @@ enum Mode {
     },
 }
 
-const CHOICES: [&str; 3] = ["stable", "nightly", "a version or tag: "];
+const CHOICES: [&str; 4] = ["stable", "nightly", "edge", "a version or tag: "];
 
 const VSCODE_CHOICES: [&str; 2] = ["the extension", "the extension and the Meadow theme"];
 
@@ -644,6 +648,14 @@ impl Palette {
     fn latest(&self) -> Style {
         self.pick(
             Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            Style::new().add_modifier(Modifier::BOLD),
+        )
+    }
+
+    /// The newest edge build: work not merged yet.
+    fn edge(&self) -> Style {
+        self.pick(
+            Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD),
             Style::new().add_modifier(Modifier::BOLD),
         )
     }
@@ -902,7 +914,7 @@ impl App {
     }
 
     /// The newest releases of `lang` that hold its asset for this machine,
-    /// as GitHub said: stable first.
+    /// as GitHub said: stable first, then nightly, then edge.
     fn newest(&self, lang: Lang) -> Vec<(Channel, Release)> {
         let Looked::Said { newest, .. } = &self.looked else {
             return Vec::new();
@@ -920,7 +932,7 @@ impl App {
             })
             .map(|n| (n.channel, n.release.clone()))
             .collect();
-        found.sort_by_key(|(c, _)| *c == Channel::Nightly);
+        found.sort_by_key(|(c, _)| *c);
         found
     }
 
@@ -1261,7 +1273,7 @@ impl App {
             }
             KeyCode::Enter => {
                 let wanted = match choice {
-                    0 | 1 => CHOICES[choice].to_string(),
+                    c if c < CHOICES.len() - 1 => CHOICES[c].to_string(),
                     _ => typed.trim().to_string(),
                 };
                 if wanted.is_empty() {
@@ -1420,6 +1432,9 @@ impl App {
             if t.latest {
                 spans.push(Span::styled("  latest", p.latest()));
             }
+            if t.edge {
+                spans.push(Span::styled("  edge", p.edge()));
+            }
             spans
         };
         let pad = |s: &str| format!("{s:<name_width$}");
@@ -1522,7 +1537,9 @@ impl App {
                 } => {
                     let name = toolchains::toolchain_name(&release.tag, release.name.as_deref());
                     let said = match release.name.as_deref() {
-                        Some(n) if toolchains::dated(n).is_some() => n.to_string(),
+                        Some(n) if toolchains::dated(n).is_some() => {
+                            toolchains::shown_name(&release.tag, n)
+                        }
                         _ => release.tag.trim_start_matches('v').to_string(),
                     };
                     // meadowup has no toolchains: a release of it is one to
@@ -1553,6 +1570,8 @@ impl App {
             Span::styled("recommended", p.recommended()),
             Span::raw("  "),
             Span::styled("latest", p.latest()),
+            Span::raw("  "),
+            Span::styled("edge", p.edge()),
             Span::raw(" "),
         ]);
         let list = List::new(items)
@@ -1654,7 +1673,7 @@ impl App {
             ("↑ ↓  k j", "move"),
             (
                 "i",
-                "install this tool: stable, nightly or a version; on a release, that one",
+                "install this tool: stable, nightly, edge or a version; on a release, that one",
             ),
             (
                 "b",
@@ -1987,16 +2006,15 @@ pub fn newest(releases: &dyn Releases) -> Looked {
     let mut newest = Vec::new();
     let mut failed = Vec::new();
     for repo in repos {
-        for (channel, tag) in [
-            (Channel::Stable, None),
-            (Channel::Nightly, Some(NIGHTLY_TAG)),
-        ] {
-            match releases.lookup(repo, tag) {
+        for channel in Channel::ALL {
+            match releases.lookup(repo, channel.tag()) {
                 Ok(release) => newest.push(Newest {
                     repo,
                     channel,
                     release,
                 }),
+                // Not every repository publishes an edge build.
+                Err(LookupError::Missing(_)) if channel == Channel::Edge => {}
                 Err(e) => failed.push(e.to_string()),
             }
         }

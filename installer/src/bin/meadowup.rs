@@ -11,7 +11,8 @@
 //!
 //! ```text
 //! meadowup install              put the latest Meadow on this machine
-//! meadowup install 0.2.0        that release, or `stable`, or `nightly`
+//! meadowup install 0.2.0        that release, or `stable`, `nightly` or `edge`
+//! meadowup install idyll edge   Idyll's edge build: master and work not merged
 //! meadowup install idyll        Idyll, and a Meadow it can run if need be
 //! meadowup install meadow-fmt   any tool on its own, at any version
 //! meadowup install bundle       every language and tool at once
@@ -1221,8 +1222,9 @@ fn help_text() -> String {
         "               every language and tool at once (see BUNDLE)",
         "  update       bring every tool installed, and meadowup itself, up",
         "               to date; `update idyll` just that one",
-        "  default      the channel `update` follows, `stable` or `nightly`, or",
-        "               the toolchain on the PATH: `default idyll <toolchain>`",
+        "  default      the channel `update` follows, `stable`, `nightly` or",
+        "               `edge`, or the toolchain on the PATH:",
+        "               `default idyll <toolchain>`",
         "  list         every toolchain installed, and which is the default",
         "  remove       take a toolchain away: `remove meadow <toolchain>`",
         "  show         what is installed, and where",
@@ -1268,6 +1270,18 @@ fn help_text() -> String {
         "  0.5.0`, is Meadow's, and the other languages follow the channel they",
         "  follow. A tool no release publishes yet is passed over, and said to be.",
         "  The VS Code extensions are not in it: `meadowup vscode` adds them.",
+    ] {
+        say(line);
+    }
+    say("");
+    say("CHANNELS");
+    for line in [
+        "  stable       the newest release with a version",
+        "  nightly      the build of master, published each night",
+        "  edge         master and finished work not merged or reviewed yet,",
+        "               published whenever it changes; it may be wrong.",
+        "               `install edge`, `install idyll edge` or `default edge`",
+        "               follow it, and `install nightly` goes back",
     ] {
         say(line);
     }
@@ -1319,6 +1333,14 @@ mod tests {
         assert_eq!(
             cmd(&["install", "0.2.0"]),
             Ok(install(Lang::Meadow, Some("0.2.0")))
+        );
+        assert_eq!(
+            cmd(&["install", "edge"]),
+            Ok(install(Lang::Meadow, Some("edge")))
+        );
+        assert_eq!(
+            cmd(&["install", "idyll", "edge"]),
+            Ok(install(Lang::Idyll, Some("edge")))
         );
         assert_eq!(
             cmd(&["install", "--version", "v0.2.0"]),

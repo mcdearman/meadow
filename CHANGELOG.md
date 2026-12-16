@@ -316,6 +316,15 @@ last release is under _Unreleased_.
   update seems to change nothing. It says which, what it says its version
   is, and to remove it or put meadowup's `bin` first. After `install`,
   `update`, `default` and `install bundle`, and in `meadowup show`.
+- `meadowup` knows the `edge` channel: `master` and finished work not merged
+  or reviewed yet, published under the tag `edge` whenever the branch `edge`
+  changes. `meadowup install edge`, `meadowup install idyll edge` and
+  `meadowup default edge` follow it, `update` brings its newest build, and
+  `meadowup install nightly` goes back. An edge build is named and listed as
+  `edge-<day>-<commit>`, not as the nightly its release's name makes it look
+  like, and one an earlier `meadowup` installed as `nightly-<day>-<commit>` is
+  renamed. It meets an Idyll's `meadow nightly <day>` as a nightly of its day
+  would. `meadowup tui` lists each tool's newest edge build, and offers it.
 - The REPL can `use` any package of the meadow-lang organisation on GitHub
   without a project: the first time an entry names a package it does not
   have, as in `use Semver`, it looks the repository up with

@@ -650,7 +650,27 @@ pub fn library_c(exports: &[CExport]) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::Format;
+    use super::{CExport, Format, HOST_FUNCTIONS, library_c};
+
+    /// Every library has its host's three functions, and no export may take
+    /// one of their names.
+    #[test]
+    fn a_library_has_its_hosts_functions_and_no_export_takes_their_names() {
+        let export = |name: &str| CExport {
+            name: name.to_string(),
+            def: 0,
+            params: vec![crate::aot::kind::INT],
+            result: crate::aot::kind::INT,
+        };
+        let c = library_c(&[export("twice")]).unwrap();
+        for f in HOST_FUNCTIONS {
+            assert!(c.contains(&format!(" {f}(")), "{f} in:\n{c}");
+        }
+        for f in HOST_FUNCTIONS {
+            let refused = library_c(&[export(f)]).unwrap_err();
+            assert!(refused.contains("keeps for its host"), "{refused}");
+        }
+    }
 
     /// Android is ELF, but not glibc: asking its linker for `gcc_s` fails the
     /// link, which is how the first native build on a phone went.

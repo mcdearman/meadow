@@ -5515,6 +5515,55 @@ fn exports_are_called_from_c(runtime: &str, hosts: &[&[&str]]) {
     c_host_is_told_why_a_call_failed(&root, &library);
 }
 
+/// An `@export` C could not call is refused by name: one answering what C
+/// cannot take, and one under a name every library keeps for its host.
+#[test]
+fn an_export_c_cannot_take_or_under_a_hosts_name_is_refused() {
+    let root = meadow_scratch::scratch!("meadowboot-exports-refused-{}", std::process::id());
+    let lib = root.join("Lib");
+    std::fs::create_dir_all(lib.join("src")).expect("a package directory");
+    std::fs::write(
+        lib.join("Meadow.toml"),
+        "[package]\nname = \"Lib\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("a manifest");
+    std::fs::write(
+        lib.join("src").join("Main.mw"),
+        "@export\nfun meadow_failed () : Int = 1\n\n\
+         @export(meadow_failure_message)\nfun message (x : Int) : Int = x\n\n\
+         @export\nfun named () : String = \"no\"\n\n\
+         @export(fine)\nfun ok (x : Int) : Int = x\n",
+    )
+    .expect("the library's source");
+    let built = plain_command(meadowboot_exe())
+        .arg("build")
+        .arg(&lib)
+        .env("MEADOWBOOT_STD", repo().join("lib").join("Std"))
+        .env("MEADOW", meadow())
+        .env_remove("MEADOWBOOT_EXPANSIONS")
+        .output()
+        .expect("MeadowBoot runs");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    assert!(!built.status.success(), "{said}");
+    for name in ["meadow_failed", "meadow_failure_message"] {
+        assert!(
+            said.contains(&format!(
+                "`@export` of `{name}`: every library has a C function of that name for its host"
+            )),
+            "{said}"
+        );
+    }
+    assert!(
+        said.contains("`@export` of `named`: what it answers is not something C can take"),
+        "{said}"
+    );
+    assert!(!said.contains("`fine`"), "{said}");
+}
+
 /// What a C host such as an engine does with a library of Meadow functions:
 /// load it, call a function that fails, and ask the library -- not the Meadow
 /// code in it -- whether the call failed and why, through the C functions
@@ -5538,40 +5587,33 @@ typedef void (*quiet_fn)(int32_t);
 
 int main(int argc, char **argv) {
     void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-    if (!lib) { printf("no library: %s
-", dlerror()); return 1; }
+    if (!lib) { printf("no library: %s\n", dlerror()); return 1; }
     int_fn broken = (int_fn)dlsym(lib, "broken");
     int2_fn add = (int2_fn)dlsym(lib, "add");
     failed_fn failed = (failed_fn)dlsym(lib, "meadow_failed");
     message_fn message = (message_fn)dlsym(lib, "meadow_failure_message");
     quiet_fn quiet = (quiet_fn)dlsym(lib, "meadow_failures_quiet");
-    if (!broken || !add || !failed || !message || !quiet) { printf("missing
-"); return 1; }
+    if (!broken || !add || !failed || !message || !quiet) { printf("missing\n"); return 1; }
 
-    printf("before %d
-", failed());
+    printf("before %d\n", failed());
     int64_t r = broken(7);
     size_t n = message(NULL, 0);
     char whole[512];
     char small[8];
     size_t m = message(whole, sizeof whole);
     message(small, sizeof small);
-    printf("broken %lld failed %d same %d whole %s small %zu %s
-", (long long)r, failed(),
+    printf("broken %lld failed %d same %d whole %s small %zu %s\n", (long long)r, failed(),
            n == m && n == strlen(whole), whole, strlen(small), small);
     /* Asked again, it is still there: it lasts until the next call. */
-    printf("again %d
-", failed());
+    printf("again %d\n", failed());
     /* A call that returns says it did not fail. */
     r = add(40, 2);
-    printf("add %lld failed %d length %zu
-", (long long)r, failed(), message(NULL, 0));
+    printf("add %lld failed %d length %zu\n", (long long)r, failed(), message(NULL, 0));
     fflush(stdout);
     /* Quiet: a failure is not on stderr, and is still told. */
     quiet(1);
     r = broken(7);
-    printf("quiet %lld failed %d
-", (long long)r, failed());
+    printf("quiet %lld failed %d\n", (long long)r, failed());
     return 0;
 }
 "#,

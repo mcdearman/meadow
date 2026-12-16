@@ -10,7 +10,9 @@
 //!
 //! A stable line is met only by a stable build and a nightly line only by a
 //! nightly one: a nightly of some version is not that release, and a release
-//! has no day it was built that a nightly's could be compared with. A blank
+//! has no day it was built that a nightly's could be compared with. An edge
+//! build is `master` of its day and more, built as a nightly is, and meets a
+//! nightly line as one of that day would. A blank
 //! line, or one starting with `#`, says nothing.
 //!
 //! The file is UTF-8, with or without a byte-order mark. One saved as
@@ -174,7 +176,7 @@ impl Requirement {
                     && c.version.is_some_and(|have| at_least(have, version))
             }
             Requirement::Nightly { date, .. } => {
-                c.channel == Some(Channel::Nightly)
+                matches!(c.channel, Some(Channel::Nightly | Channel::Edge))
                     && c.date
                         .is_some_and(|have| is_date(have) && have >= date.as_str())
             }
@@ -339,6 +341,17 @@ mod tests {
         assert!(!r.met_by(&stable("0.5.0-alpha")));
         // A nightly of 0.5.0 is not the 0.5.0 release.
         assert!(!r.met_by(&nightly("2030-01-01")));
+    }
+
+    #[test]
+    fn a_nightly_line_is_met_by_an_edge_build_of_that_day_or_later() {
+        let r = parse("meadow nightly 2026-11-27");
+        let edge = |date| Candidate {
+            channel: Some(Channel::Edge),
+            ..nightly(date)
+        };
+        assert!(r.met_by(&edge("2026-12-12")));
+        assert!(!r.met_by(&edge("2026-11-26")));
     }
 
     #[test]

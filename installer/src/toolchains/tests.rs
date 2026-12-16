@@ -211,12 +211,18 @@ impl Fake {
     pub(crate) fn idyll(&self, tag: &str, name: &str, requires: Option<&str>) {
         let said = name.to_string();
         let requires = requires.map(str::to_string);
-        self.publish(Lang::Idyll, tag, Some(name), tag != NIGHTLY_TAG, |d| {
-            write(&d.join(exe("idyll")), &format!("idyll {said}"));
-            if let Some(r) = requires {
-                write(&d.join("requires"), &r);
-            }
-        });
+        self.publish(
+            Lang::Idyll,
+            tag,
+            Some(name),
+            Channel::of_tag(tag).is_none(),
+            |d| {
+                write(&d.join(exe("idyll")), &format!("idyll {said}"));
+                if let Some(r) = requires {
+                    write(&d.join("requires"), &r);
+                }
+            },
+        );
     }
 }
 
@@ -396,6 +402,8 @@ impl Home {
 
 const NIGHTLY_A: &str = "nightly 2026-11-28 84c9bd8";
 const NIGHTLY_B: &str = "nightly 2026-11-29 0adc4ed";
+const EDGE_A: &str = "nightly 2026-12-12 8e4f814";
+const EDGE_B: &str = "nightly 2026-12-14 9fc9b24";
 
 #[test]
 fn toolchains_are_named_for_what_they_were_built_from() {
@@ -423,7 +431,17 @@ fn toolchains_are_named_for_what_they_were_built_from() {
     );
     assert_eq!(dated("Meadow 0.4.0"), None);
     assert_eq!(dated("nightly someday 84c9bd8"), None);
-    for bad in ["", "..", "a/b", ".hidden", "default", "channel", "a b"] {
+    // An edge build's release is named as a nightly's is; its tag says it
+    // is the edge.
+    assert_eq!(
+        toolchain_name("edge", Some(EDGE_A)),
+        "edge-2026-12-12-8e4f814"
+    );
+    assert_eq!(shown_name("edge", EDGE_A), "edge 2026-12-12 8e4f814");
+    assert_eq!(shown_name("nightly", NIGHTLY_A), NIGHTLY_A);
+    for bad in [
+        "", "..", "a/b", ".hidden", "default", "channel", "a b", "edge", "Edge",
+    ] {
         assert!(!valid_name(bad), "{bad:?}");
     }
 }
@@ -572,6 +590,107 @@ fn a_nightly_is_unchanged_by_its_commit_and_an_update_replaces_it() {
         read(&h.bin().join(meadow_name())),
         format!("boot {NIGHTLY_B}")
     );
+}
+
+#[test]
+fn an_edge_build_is_named_shown_and_followed_as_the_edge_and_not_a_nightly() {
+    let fake = Fake::new();
+    fake.meadow(NIGHTLY_TAG, Some(NIGHTLY_A), false);
+    fake.meadow(crate::EDGE_TAG, Some(EDGE_A), false);
+    let mut h = Home::new("edge");
+    let out = h.install(&fake, Lang::Meadow, Some("edge")).unwrap();
+    assert!(out.changed && out.build.default);
+    assert_eq!(out.build.name, "edge-2026-12-12-8e4f814");
+    assert_eq!(out.build.channel(), Some(Channel::Edge));
+    assert_eq!(out.build.describe(), "edge 2026-12-12 8e4f814");
+    assert_eq!(channel(&h.home, Lang::Meadow), Channel::Edge);
+    assert!(h.said().contains("latest edge build is"), "{}", h.said());
+
+    // An update follows the edge: not the nightly, newer or not.
+    fake.meadow(NIGHTLY_TAG, Some("nightly 2026-12-13 39d7f43"), false);
+    let again = h.update(&fake, Lang::Meadow).unwrap();
+    assert!(!again.changed, "the same edge build was installed again");
+    assert_eq!(fake.fetched(), ["meadow-lang/meadow edge"]);
+
+    // And brings the next edge build when the tag moves.
+    fake.meadow(crate::EDGE_TAG, Some(EDGE_B), false);
+    let out = h.update(&fake, Lang::Meadow).unwrap();
+    assert!(out.changed);
+    assert_eq!(out.removed, ["edge-2026-12-12-8e4f814"]);
+    assert_eq!(h.names(Lang::Meadow), ["edge-2026-12-14-9fc9b24"]);
+    assert_eq!(read(&h.bin().join(meadow_name())), format!("boot {EDGE_B}"));
+
+    // `install nightly` goes back, keeping the edge build beside it.
+    let out = h.install(&fake, Lang::Meadow, Some("nightly")).unwrap();
+    assert_eq!(out.build.name, "nightly-2026-12-13-39d7f43");
+    assert_eq!(channel(&h.home, Lang::Meadow), Channel::Nightly);
+    assert_eq!(
+        h.names(Lang::Meadow),
+        ["edge-2026-12-14-9fc9b24", "nightly-2026-12-13-39d7f43"]
+    );
+
+    // `default edge` makes the edge build installed the default again.
+    let made = h
+        .run(&fake, |m| m.set_default(Lang::Meadow, "edge"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(made.name, "edge-2026-12-14-9fc9b24");
+    assert_eq!(channel(&h.home, Lang::Meadow), Channel::Edge);
+}
+
+#[test]
+fn an_edge_build_an_earlier_meadowup_named_a_nightly_is_renamed() {
+    let fake = Fake::new();
+    fake.meadow(crate::EDGE_TAG, Some(EDGE_A), false);
+    let mut h = Home::new("edge-misnamed");
+    h.install(&fake, Lang::Meadow, Some("edge")).unwrap();
+    // A meadowup that knew no edge named it for its release's name alone.
+    let lang = lang_dir(&h.home, Lang::Meadow);
+    std::fs::rename(
+        lang.join("edge-2026-12-12-8e4f814"),
+        lang.join("nightly-2026-12-12-8e4f814"),
+    )
+    .unwrap();
+    std::fs::write(lang.join("default"), "nightly-2026-12-12-8e4f814\n").unwrap();
+    assert_eq!(h.names(Lang::Meadow), ["nightly-2026-12-12-8e4f814"]);
+
+    // Anything that changes the home renames it first.
+    let made = h
+        .run(&fake, |m| m.set_default(Lang::Meadow, "edge"))
+        .unwrap();
+    assert_eq!(made.unwrap().name, "edge-2026-12-12-8e4f814");
+    assert!(!lang.join("nightly-2026-12-12-8e4f814").exists());
+    assert!(
+        h.said().contains(
+            "renamed meadow toolchain `nightly-2026-12-12-8e4f814` edge-2026-12-12-8e4f814, \
+             as it is an edge build"
+        ),
+        "{}",
+        h.said()
+    );
+    assert_eq!(
+        h.default_name(Lang::Meadow).unwrap(),
+        "edge-2026-12-12-8e4f814"
+    );
+    // And an update finds it unchanged, rather than installing it again.
+    let again = h.update(&fake, Lang::Meadow).unwrap();
+    assert!(!again.changed);
+    assert_eq!(fake.fetched().len(), 1);
+}
+
+#[test]
+fn an_idyll_edge_build_runs_on_a_meadow_edge_build() {
+    let fake = Fake::new();
+    fake.meadow(crate::EDGE_TAG, Some(EDGE_A), false);
+    fake.idyll(crate::EDGE_TAG, EDGE_B, Some("meadow nightly 2026-11-27\n"));
+    let mut h = Home::new("idyll-edge");
+    h.install(&fake, Lang::Meadow, Some("edge")).unwrap();
+    let out = h.install(&fake, Lang::Idyll, Some("edge")).unwrap();
+    assert_eq!(out.build.name, "edge-2026-12-14-9fc9b24");
+    assert!(out.also.is_empty(), "no other meadow was needed");
+    assert_eq!(h.names(Lang::Meadow), ["edge-2026-12-12-8e4f814"]);
+    assert_eq!(channel(&h.home, Lang::Idyll), Channel::Edge);
+    assert_eq!(read(&h.bin().join(exe("idyll"))), format!("idyll {EDGE_B}"));
 }
 
 #[test]

@@ -179,7 +179,8 @@ pub fn valid_name(name: &str) -> bool {
     }
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".old")
-        || ["default", "channel", crate::RECORD, "stable", "nightly"].contains(&lower.as_str())
+        || ["default", "channel", crate::RECORD].contains(&lower.as_str())
+        || Channel::named(&lower).is_some()
     {
         return false;
     }
@@ -190,7 +191,10 @@ pub fn valid_name(name: &str) -> bool {
 /// named: see the module's documentation.
 pub fn toolchain_name(tag: &str, release_name: Option<&str>) -> String {
     if let Some(name) = release_name.filter(|n| dated(n).is_some()) {
-        let joined = name.split_whitespace().collect::<Vec<_>>().join("-");
+        let joined = shown_name(tag, name)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join("-");
         if valid_name(&joined) {
             return joined;
         }
@@ -198,6 +202,23 @@ pub fn toolchain_name(tag: &str, release_name: Option<&str>) -> String {
     match fixed_version(tag) {
         Some(v) => format!("stable-{v}"),
         None => tag.to_string(),
+    }
+}
+
+/// A dated release name as it is shown: for a channel's moving tag, with
+/// that channel as its first word. The edge build is named as a nightly is
+/// (see [`crate::EDGE_TAG`]), and is shown, and its toolchain named, as
+/// `edge 2026-12-12 8e4f814`.
+pub fn shown_name(tag: &str, release_name: &str) -> String {
+    match (Channel::of_tag(tag), dated(release_name)) {
+        (Some(ch), Some(d)) if d.channel != ch.name() => {
+            let rest = release_name
+                .trim_start()
+                .strip_prefix(d.channel)
+                .unwrap_or(release_name);
+            format!("{}{rest}", ch.name())
+        }
+        _ => release_name.to_string(),
     }
 }
 
@@ -238,11 +259,17 @@ impl Build {
 
     /// Its channel: `None` for a local build.
     pub fn channel(&self) -> Option<Channel> {
+        // A channel's own tag says first: an edge build's release is named
+        // as a nightly's is.
+        if let Provenance::Release(tag) = &self.record.as_ref()?.provenance
+            && let Some(ch) = Channel::of_tag(tag)
+        {
+            return Some(ch);
+        }
         if let Some(d) = self.dated() {
             return Channel::named(d.channel);
         }
         match &self.record.as_ref()?.provenance {
-            Provenance::Release(tag) if tag == NIGHTLY_TAG => Some(Channel::Nightly),
             Provenance::Release(tag) if fixed_version(tag).is_some() => Some(Channel::Stable),
             _ => None,
         }
@@ -299,7 +326,9 @@ impl Build {
             None => "unrecorded".to_string(),
             Some(r) => match (&r.provenance, &r.name) {
                 (Provenance::Local, _) => "a local build".to_string(),
-                (Provenance::Release(_), Some(name)) if dated(name).is_some() => name.clone(),
+                (Provenance::Release(tag), Some(name)) if dated(name).is_some() => {
+                    shown_name(tag, name)
+                }
                 (Provenance::Release(tag), _) => tag.trim_start_matches('v').to_string(),
             },
         }
@@ -327,7 +356,7 @@ impl Build {
             // A release whose name does not say its commit is the same build
             // only for a tag that does not move. One that does -- a nightly,
             // or what was installed by its commit -- is not known to be.
-            None => release.tag != NIGHTLY_TAG && self.dated().is_none(),
+            None => Channel::of_tag(&release.tag).is_none() && self.dated().is_none(),
         }
     }
 
@@ -343,7 +372,7 @@ impl Build {
         let Provenance::Release(tag) = &r.provenance else {
             return false;
         };
-        if tag == NIGHTLY_TAG {
+        if Channel::of_tag(tag).is_some() {
             return false;
         }
         match &r.name {
@@ -612,7 +641,7 @@ pub enum Become {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub lang: Lang,
-    /// A channel, `stable` or `nightly`, or a version or tag. `None` is the
+    /// A channel, `stable`, `nightly` or `edge`, or a version or tag. `None` is the
     /// channel the language follows.
     pub wanted: Option<String>,
     /// Take the binaries from this directory instead of fetching a release.
@@ -1091,11 +1120,16 @@ impl<'a> Manager<'a> {
         toolchain::sweep(&bin, |n| {
             n == "lib.old" && crate::uninstall::is_toolchain_lib(&bin.join(n))
         });
+        let mut meadow_renamed = false;
         for lang in Lang::all() {
             toolchain::sweep(&lang_dir(&self.home, lang), |n| {
                 n.strip_suffix(".old").is_some_and(valid_name)
             });
-            self.rename_unnamed(lang);
+            meadow_renamed |= self.rename_unnamed(lang) && lang == Lang::Meadow;
+        }
+        // An Idyll may run a meadow by its toolchain's path.
+        if meadow_renamed {
+            self.write_links(false);
         }
     }
 
@@ -1104,38 +1138,63 @@ impl<'a> Manager<'a> {
     /// [`valid_name`] now refuses: such a toolchain would be neither listed
     /// nor removed. It is renamed for what its record says it is, or
     /// `legacy-nightly`, and the default file with it.
-    fn rename_unnamed(&mut self, lang: Lang) {
+    ///
+    /// And a meadowup that knew no edge channel named an edge build for its
+    /// release's name alone, `nightly-<day>-<commit>`, as though it were a
+    /// nightly: it is renamed `edge-<day>-<commit>`, as one is named now.
+    ///
+    /// Answers whether any was renamed.
+    fn rename_unnamed(&mut self, lang: Lang) -> bool {
+        let mut renamed = false;
         let dir = lang_dir(&self.home, lang);
         let Ok(entries) = std::fs::read_dir(&dir) else {
-            return;
+            return false;
         };
         for e in entries.flatten() {
             let Some(old) = e.file_name().to_str().map(str::to_string) else {
                 continue;
             };
             let real_dir = e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink());
-            if !real_dir
-                || !["nightly", "stable"]
-                    .iter()
-                    .any(|c| old.eq_ignore_ascii_case(c))
-                || !e.path().join(lang.exe()).is_file()
-            {
+            if !real_dir || !e.path().join(lang.exe()).is_file() {
                 continue;
             }
-            let named = match read_record(&e.path().join(crate::RECORD)) {
+            let record = read_record(&e.path().join(crate::RECORD));
+            let named = match &record {
                 Some(Record {
                     provenance: Provenance::Release(tag),
                     name,
                     ..
-                }) => toolchain_name(&tag, name.as_deref()),
+                }) => toolchain_name(tag, name.as_deref()),
                 _ => String::new(),
             };
+            let channel_named = Channel::named(&old.to_ascii_lowercase()).is_some();
+            // Named for its release's name alone, where its tag says more.
+            let misnamed = matches!(
+                &record,
+                Some(Record {
+                    provenance: Provenance::Release(tag),
+                    name: Some(name),
+                    ..
+                }) if Channel::of_tag(tag).is_some()
+                    && dated(name).is_some()
+                    && old == name.split_whitespace().collect::<Vec<_>>().join("-")
+                    && named != old
+                    && valid_name(&named)
+            );
+            if !channel_named && !misnamed {
+                continue;
+            }
             let new = if valid_name(&named) {
                 named
             } else {
                 format!("legacy-{}", old.to_ascii_lowercase())
             };
             let dest = dir.join(&new);
+            // An edge build misnamed, and installed again under its name
+            // now, is two copies of one build: the old is left to remove.
+            if dest.exists() && misnamed {
+                continue;
+            }
             if dest.exists() {
                 self.warn(format!(
                     "{} toolchain `{old}` cannot be renamed {new}, as there is one of that \
@@ -1161,11 +1220,18 @@ impl<'a> Manager<'a> {
                     format!("{new}\n# Written by meadowup: the toolchain in bin.\n"),
                 );
             }
+            renamed = true;
             self.info(format!(
-                "renamed {} toolchain `{old}` {new}, as a channel's name is no toolchain's",
-                lang.name()
+                "renamed {} toolchain `{old}` {new}, {}",
+                lang.name(),
+                if misnamed {
+                    "as it is an edge build, not a nightly"
+                } else {
+                    "as a channel's name is no toolchain's"
+                }
             ));
         }
+        renamed
     }
 
     /// The release `asked` names, or the newest of `channel`.
@@ -1202,19 +1268,23 @@ impl<'a> Manager<'a> {
                     }),
                 }
             }
-            _ if channel == Channel::Nightly => {
-                self.info("checking for the latest nightly");
-                let r = self.releases.lookup(repo, Some(NIGHTLY_TAG))?;
+            _ if let Some(tag) = channel.tag() => {
+                let ch = channel.name();
+                self.info(format!("checking for the latest {ch} build"));
+                let r = self.releases.lookup(repo, Some(tag))?;
                 let Some(name) = r.name.clone() else {
-                    return Err(format!("GitHub named no nightly release of {repo}"));
+                    return Err(format!("GitHub named no {ch} release of {repo}"));
                 };
                 if dated(&name).is_none() {
                     return Err(format!(
-                        "{repo}'s nightly release is called `{name}`, which does not say the \
+                        "{repo}'s {ch} release is called `{name}`, which does not say the \
                          day and commit it was built from, so it cannot be told from the next"
                     ));
                 }
-                self.info(format!("latest nightly is {}", crate::ui::bold(&name)));
+                self.info(format!(
+                    "latest {ch} build is {}",
+                    crate::ui::bold(shown_name(tag, &name))
+                ));
                 Ok(r.into())
             }
             _ => {

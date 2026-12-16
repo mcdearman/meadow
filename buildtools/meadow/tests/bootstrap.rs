@@ -5511,6 +5511,117 @@ fn exports_are_called_from_c(runtime: &str, hosts: &[&[&str]]) {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+    #[cfg(unix)]
+    c_host_is_told_why_a_call_failed(&root, &library);
+}
+
+/// What a C host such as an engine does with a library of Meadow functions:
+/// load it, call a function that fails, and ask the library -- not the Meadow
+/// code in it -- whether the call failed and why, through the C functions
+/// every library has for its host; then have failures not said on standard
+/// error, as a host that logs them itself would.
+#[cfg(unix)]
+fn c_host_is_told_why_a_call_failed(root: &Path, library: &Path) {
+    let source = root.join("host.c");
+    std::fs::write(
+        &source,
+        r#"#include <dlfcn.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef int64_t (*int_fn)(int64_t);
+typedef int64_t (*int2_fn)(int64_t, int64_t);
+typedef int32_t (*failed_fn)(void);
+typedef size_t (*message_fn)(char *, size_t);
+typedef void (*quiet_fn)(int32_t);
+
+int main(int argc, char **argv) {
+    void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    if (!lib) { printf("no library: %s
+", dlerror()); return 1; }
+    int_fn broken = (int_fn)dlsym(lib, "broken");
+    int2_fn add = (int2_fn)dlsym(lib, "add");
+    failed_fn failed = (failed_fn)dlsym(lib, "meadow_failed");
+    message_fn message = (message_fn)dlsym(lib, "meadow_failure_message");
+    quiet_fn quiet = (quiet_fn)dlsym(lib, "meadow_failures_quiet");
+    if (!broken || !add || !failed || !message || !quiet) { printf("missing
+"); return 1; }
+
+    printf("before %d
+", failed());
+    int64_t r = broken(7);
+    size_t n = message(NULL, 0);
+    char whole[512];
+    char small[8];
+    size_t m = message(whole, sizeof whole);
+    message(small, sizeof small);
+    printf("broken %lld failed %d same %d whole %s small %zu %s
+", (long long)r, failed(),
+           n == m && n == strlen(whole), whole, strlen(small), small);
+    /* Asked again, it is still there: it lasts until the next call. */
+    printf("again %d
+", failed());
+    /* A call that returns says it did not fail. */
+    r = add(40, 2);
+    printf("add %lld failed %d length %zu
+", (long long)r, failed(), message(NULL, 0));
+    fflush(stdout);
+    /* Quiet: a failure is not on stderr, and is still told. */
+    quiet(1);
+    r = broken(7);
+    printf("quiet %lld failed %d
+", (long long)r, failed());
+    return 0;
+}
+"#,
+    )
+    .expect("the C host's source");
+    let exe = root.join("host");
+    let built = Command::new("cc")
+        .arg(&source)
+        .arg("-o")
+        .arg(&exe)
+        .arg("-ldl")
+        .output()
+        .expect("cc runs");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let out = Command::new(&exe)
+        .arg(library)
+        .output()
+        .expect("the C host runs");
+    let said = String::from_utf8_lossy(&out.stdout);
+    let err = String::from_utf8_lossy(&out.stderr);
+    let line = |start: &str| {
+        said.lines()
+            .find(|l| l.starts_with(start))
+            .unwrap_or_else(|| panic!("no `{start}` line in:\n{said}{err}"))
+            .to_string()
+    };
+    assert_eq!(line("before"), "before 0", "{said}{err}");
+    let broken = line("broken");
+    assert!(
+        broken.starts_with("broken 0 failed 1 same 1 whole "),
+        "{broken}\n{err}"
+    );
+    let whole = broken
+        .split_once(" whole ")
+        .and_then(|(_, w)| w.split_once(" small "))
+        .map(|(w, _)| w.to_string())
+        .unwrap();
+    assert!(!whole.is_empty(), "{broken}");
+    // Cut to fit seven bytes and a NUL.
+    let small: String = whole.chars().take(7).collect();
+    assert!(broken.ends_with(&format!(" small 7 {small}")), "{broken}");
+    assert_eq!(line("again"), "again 1");
+    assert_eq!(line("add"), "add 42 failed 0 length 0");
+    assert_eq!(line("quiet"), "quiet 0 failed 1");
+    // Said on stderr once, before the host made failures quiet.
+    assert_eq!(err.matches(whole.as_str()).count(), 1, "{err}");
 }
 
 /// What a program prints when it is asked for help, on either stream.

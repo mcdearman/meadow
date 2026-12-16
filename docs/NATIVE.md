@@ -99,6 +99,36 @@ the message for `Std.Ffi.failure` on that OS thread; C goes on. On ELF a
 library is linked `-Bsymbolic`, so that it calls its own runtime whatever else
 is loaded.
 
+#### What a host asks of a library
+
+Besides its exports, every library -- Glade's and Silo's alike -- has three C
+functions for the program that loads it, so that a host can tell a call that
+failed from one that answered zero, and report it as it reports its own
+errors:
+
+```c
+/* 1 if the latest call this thread made into the library failed, else 0. */
+int32_t meadow_failed(void);
+
+/* Why it failed, as text: as much as fits in the `cap` bytes at `buf`, cut
+   at a character and ended by a NUL. Answers the message's whole length in
+   bytes -- call it with `cap` 0 to learn how large a buffer to give -- or 0
+   where the latest call did not fail. */
+size_t meadow_failure_message(char *buf, size_t cap);
+
+/* Nonzero: a failure is no longer written to standard error, for a host
+   that writes it where it wants. 0: it is again. For every thread. */
+void meadow_failures_quiet(int32_t quiet);
+```
+
+What `meadow_failed` and `meadow_failure_message` say lasts until the
+thread's next call into the library, however often they are asked, and is
+the thread's own: two threads calling in are each told of their own call.
+They are apart from `Std.Ffi.failure`, which Meadow code asks and which
+forgets a failure once it has told it. A host loading several libraries asks
+each of its own, as each has its own runtime. No `@export` may take one of
+these names.
+
 ## 2. The object file
 
 Mach-O, ELF or COFF, with **two symbols and no relocations**:

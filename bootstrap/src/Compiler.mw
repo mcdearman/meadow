@@ -881,9 +881,13 @@ fun checkedOf
       let refused =
         V.concatMap
           (\(c : CExport) ->
-            if V.elem c.result passable then []
-            else
-              ["`@export` of `${c.name}`: what it answers is not something C can take, a number or `()`"])
+            V.append
+              (if V.elem c.result passable then []
+               else
+                 ["`@export` of `${c.name}`: what it answers is not something C can take, a number or `()`"])
+              (if V.elem c.name hostFunctions then
+                 ["`@export` of `${c.name}`: every library has a C function of that name for its host, so this one needs another (`@export(name)`)"]
+               else []))
           cExported
       in
       let problems = V.append problems refused in
@@ -1647,6 +1651,12 @@ fun cfgTest (a : AstArena) (at : AstAttr) : Bool =
 -- and `()` for `void`.
 def passable : [String] =
   ["i64", "f64", "f32", "i8", "i16", "i32", "u8", "u16", "u32", "u64", "bool", "char", "unit"]
+
+-- The C functions every library has for its host, beside its exports: how
+-- the latest call into it ended, and whether a failure is said on standard
+-- error (`docs/NATIVE.md`). No `@export` may take their names.
+def hostFunctions : [String] =
+  ["meadow_failed", "meadow_failure_message", "meadow_failures_quiet"]
 
 -- The function declaration `d` of `src` exports to C, if its attributes say
 -- so: `@export` under its own name, `@export(cName)` under another.

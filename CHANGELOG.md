@@ -310,6 +310,15 @@ last release is under _Unreleased_.
 
 ### Added
 
+- A library of `@export` functions tells the C program that loads it how a
+  call ended: `meadow_failed ()` says whether the latest call the thread made
+  into it failed, `meadow_failure_message (buf, cap)` why, and
+  `meadow_failures_quiet (1)` stops a failure being written to standard
+  error, for a host -- an engine, say -- that logs it itself. A failed call
+  still answers zero and leaves the host running; until now only Meadow code,
+  through `Std.Ffi.failure`, could tell it from a call that answered zero.
+  Every library has the three, on Glade and on Silo, and no `@export` may
+  take their names. See `docs/NATIVE.md`.
 - The REPL can `use` any package of the meadow-lang organisation on GitHub
   without a project: the first time an entry names a package it does not
   have, as in `use Semver`, it looks the repository up with

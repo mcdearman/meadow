@@ -593,7 +593,7 @@ pub struct State {
     phase: Phase,
     /// Live blocks at which the next trace starts; `0` while one is going, so
     /// that every allocation from compiled code looks in.
-    at: usize,
+    pub(crate) at: usize,
     polls: u32,
     /// The chunk the last block made black was in: see [`blacken`].
     pub(crate) hint: usize,
@@ -801,6 +801,7 @@ fn advance(c: *mut Ctx) {
             let h = unsafe { &mut (*c).heap };
             if h.mutables == 0 {
                 h.trace.at = (2 * h.live_blocks()).max(FLOOR);
+                h.stop();
                 return;
             }
             start(c, false)
@@ -849,6 +850,7 @@ fn start(c: *mut Ctx, now: bool) {
         }
         let h = unsafe { &mut (*c).heap };
         h.trace.at = (2 * h.live_blocks()).max(FLOOR);
+        h.stop();
         tally(|t| t.put_off += 1);
         return;
     }
@@ -913,6 +915,7 @@ fn start(c: *mut Ctx, now: bool) {
     });
     h.trace.phase = Phase::Marking(m.clone());
     h.trace.black = true;
+    h.stop();
     h.trace.limbo_on = true;
     h.trace.at = 0;
     h.trace.began = Some(began);
@@ -1058,6 +1061,7 @@ fn finish(c: *mut Ctx) {
         tally(|t| t.mark_nanos += b.elapsed().as_nanos() as u64);
     }
     h.trace.limbo_on = false;
+    h.stop();
     // A large block goes back to the system, and its address may come back as
     // another: held until the sweep is through, so that the sweep never takes
     // a new one for the old.
@@ -1202,6 +1206,7 @@ fn end_sweep(c: *mut Ctx) {
         ch.clear_marks();
     }
     h.trace.black = false;
+    h.stop();
     SWEEPING.with(|w| w.set(true));
     for (p, words) in s.held {
         h.clean_block(p, words);
@@ -1215,6 +1220,7 @@ fn end_sweep(c: *mut Ctx) {
     // every trace would wait longer than the last.
     let work = s.kept + h.trace.stack_words / 8;
     h.trace.at = h.live_blocks() + work.max(FLOOR);
+    h.stop();
     if let Some(b) = h.trace.began.take() {
         tally(|t| t.nanos += b.elapsed().as_nanos() as u64);
     }
@@ -1261,6 +1267,7 @@ pub(crate) fn forget(h: &mut heap::Heap) {
         meadow_marking.fetch_sub(1, Ordering::SeqCst);
     }
     h.trace.limbo_on = false;
+    h.stop();
 }
 
 // --- the tally ---------------------------------------------------------------

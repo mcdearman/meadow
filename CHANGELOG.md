@@ -59,6 +59,18 @@ last release is under _Unreleased_.
 
 ### Changed
 
+- Silo allocates and frees without calling its runtime where there is
+  nothing else to do. The heap keeps a budget of blocks that emitted code may
+  take from a size class's clean list itself, granted only while nothing is
+  pending, no trace is marking or sweeping, no collection is nearer, and no
+  leak check or memory count is on; a block whose fields were moved out goes
+  back on its list the same way. The last reference to a block now erases a
+  step's worth of its fields at once, and a leaf it held -- a string, a
+  number's box, anything with no reference in it -- is clean at once, so the
+  pending list is empty in most programs and the budget holds. Counting is as
+  exact as it was: only where the work is done moved, and every operation is
+  still bounded. `benchmarks/`'s `wordfreq` on Silo went from 85ms to 69ms;
+  `MEADOW_SILO_SLOW_ALLOC` turns the fast path off.
 - `Std.String.split`, and `Std.String.lines` with it, is one call into the
   runtime for the whole string: `stringSplit`, a new primitive (code 131,
   last in `meadow_hir::PRIMS` so no binder moves), finds every separator and

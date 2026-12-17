@@ -222,6 +222,10 @@ thread_local! {
 }
 
 /// The one context of a program that cannot spawn: see [`threaded`].
+/// Emitted code reads it by this name for the allocation fast path
+/// (`meadow_llvm::emit`'s `@mw.acquire`), where a program with one thread has
+/// no context in hand.
+#[unsafe(export_name = "meadow_ctx_single")]
 static mut ONLY: *mut Ctx = std::ptr::null_mut();
 
 unsafe extern "C" {

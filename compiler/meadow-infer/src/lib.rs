@@ -4667,6 +4667,10 @@ fn prim_scheme(name: &str) -> Option<Scheme> {
             vec![Type::string(), Type::string()],
             Type::int(),
         )),
+        "stringSplit" => Scheme::mono(Type::func(
+            vec![Type::string(), Type::string()],
+            Type::array(Type::string()),
+        )),
         // It never answers, so it stands for a value of any type; it performs
         // nothing a handler could answer, so its arrow is pure.
         "_primAbort" => a1(Type::func(vec![Type::string()], Bound(0))),

@@ -126,7 +126,8 @@ use Std.Maybe.Maybe.*
     ("stringSlice", Just (Scheme { quant = [Effect, Effect, Effect], preds = [], ty = (Fun [(Con "String" [])] (Fun [(Con "Int" [])] (Fun [(Con "Int" [])] (Con "String" []) (Bound 0)) (Bound 1)) (Bound 2)), lacks = [] }), "String -> Int -> Int -> String"),
     ("stringIndexOf", Just (Scheme { quant = [Effect, Effect, Effect], preds = [], ty = (Fun [(Con "String" [])] (Fun [(Con "String" [])] (Fun [(Con "Int" [])] (Con "Int" []) (Bound 0)) (Bound 1)) (Bound 2)), lacks = [] }), "String -> String -> Int -> Int"),
     ("stringCompare", Just (Scheme { quant = [Effect, Effect], preds = [], ty = (Fun [(Con "String" [])] (Fun [(Con "String" [])] (Con "Int" []) (Bound 0)) (Bound 1)), lacks = [] }), "String -> String -> Int"),
-    ("_primAbort", Just (Scheme { quant = [Plain, Effect], preds = [], ty = (Fun [(Con "String" [])] (Bound 0) (Bound 1)), lacks = [] }), "forall a. String -> a") ]
+    ("_primAbort", Just (Scheme { quant = [Plain, Effect], preds = [], ty = (Fun [(Con "String" [])] (Bound 0) (Bound 1)), lacks = [] }), "forall a. String -> a"),
+    ("stringSplit", Just (Scheme { quant = [Effect, Effect], preds = [], ty = (Fun [(Con "String" [])] (Fun [(Con "String" [])] (Con "Array" [(Con "String" [])]) (Bound 0)) (Bound 1)), lacks = [] }), "String -> String -> #[String]") ]
 
 -- The scheme of the primitive `name`, if it has one.
 @pub fun primScheme (name : String) : Maybe Scheme =
@@ -248,7 +249,8 @@ use Std.Maybe.Maybe.*
     ("stringSlice", "StringSlice", 3),
     ("stringIndexOf", "StringIndexOf", 3),
     ("stringCompare", "StringCompare", 2),
-    ("_primAbort", "Abort", 1) ]
+    ("_primAbort", "Abort", 1),
+    ("stringSplit", "StringSplit", 2) ]
 
 -- --- tests ---------------------------------------------------------------------------
 

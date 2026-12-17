@@ -372,7 +372,7 @@ def primNames : [String] =
     "threadCancel", "threadCancelled", "threadDefer", "threadTake", "stmNew", "stmNewIO", "stmRead",
     "stmWrite", "stmBegin", "stmCommit", "stmWait", "stmNest", "stmMerge", "stmRollback",
     "concatStrings", "stringByteLength", "stringByteAt", "stringSlice", "stringIndexOf",
-    "stringCompare", "_primAbort"
+    "stringCompare", "_primAbort", "stringSplit"
   ]
 
 -- The standard library's modules in the order `meadow` compiles them, each

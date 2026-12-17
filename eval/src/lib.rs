@@ -2050,6 +2050,20 @@ fn run_prim(op: core::Prim, args: Vec<Value>) -> Result<Value, RuntimeError> {
                 b.as_bytes(),
             )))
         }
+        StringSplit => {
+            let s = text_arg(&args[0], "stringSplit")?;
+            let sep = text_arg(&args[1], "stringSplit")?;
+            // Every piece of UTF-8 cut at UTF-8 is whole UTF-8.
+            let pieces = meadow_core::text::split(s.as_bytes(), sep.as_bytes())
+                .into_iter()
+                .map(|p| {
+                    Value::Str(InternedString::from(
+                        String::from_utf8_lossy(p).into_owned(),
+                    ))
+                })
+                .collect();
+            Ok(Value::Array(Rc::new(pieces)))
+        }
         StringIndexOf => {
             let hay = text_arg(&args[0], "stringIndexOf")?;
             let needle = text_arg(&args[1], "stringIndexOf")?;

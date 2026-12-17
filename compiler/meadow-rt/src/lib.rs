@@ -216,6 +216,12 @@ pub enum Prim {
     /// before, with or after `b`, byte by byte: for UTF-8, the order of the
     /// code points.
     StringCompare,
+    /// `stringSplit : String -> String -> Array String` -- `s` cut at every
+    /// occurrence of `sep`, in one call: one more piece than there are
+    /// separators, and `s` whole when `sep` is empty. What `Std.String.split`
+    /// is, so that a line of words is one trip into the runtime rather than
+    /// three for each word.
+    StringSplit,
     // --- stopping ---
     /// `_primAbort : String -> a` -- stop the program here, with the message
     /// on standard error and status 1, as a failed assertion or an index out
@@ -521,6 +527,7 @@ impl Prim {
             Prim::ThreadDefer => 128,
             Prim::ThreadTake => 129,
             Prim::Abort => 130,
+            Prim::StringSplit => 131,
         }
     }
 
@@ -652,6 +659,7 @@ impl Prim {
             128 => Prim::ThreadDefer,
             129 => Prim::ThreadTake,
             130 => Prim::Abort,
+            131 => Prim::StringSplit,
             _ => return None,
         })
     }
@@ -826,6 +834,7 @@ impl Prim {
             "stringSlice" => Prim::StringSlice,
             "stringIndexOf" => Prim::StringIndexOf,
             "stringCompare" => Prim::StringCompare,
+            "stringSplit" => Prim::StringSplit,
             "_primAbort" => Prim::Abort,
             "newRef" => Prim::NewRef,
             "getRef" => Prim::GetRef,

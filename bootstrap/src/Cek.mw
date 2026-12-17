@@ -716,6 +716,10 @@ fun prim (op : String) (args : [Value]) : Result String Value ! { Mut | e } =
       (match (a, b) with
        | (Str x, Str y) -> Ok (Int (stringCompare x y))
        | _ -> Err "stringCompare: expected a String")
+  | "StringSplit" ->
+      (match (a, b) with
+       | (Str s, Str sep) -> Ok (Array (V.map Str (V.fromArray (stringSplit s sep))))
+       | _ -> Err "stringSplit: expected a String")
   | "StringIndexOf" ->
       (match (a, b, c) with
        | (Str h, Str n, Int from) -> Ok (Int (stringIndexOf h n from))

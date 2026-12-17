@@ -760,6 +760,26 @@ impl Vm<'_> {
                 let b = self.text_addr(arg(self, 1), "stringCompare")?;
                 Value::Int(self.heap.packed_compare(a, b))
             }
+            StringSplit => {
+                // Copied out first: making room moves the string.
+                let hay = self.text_bytes(arg(self, 0), "stringSplit")?;
+                let sep = self.text_bytes(arg(self, 1), "stringSplit")?;
+                let pieces = meadow_rt::text::split(&hay, &sep);
+                // Room for every piece and the array that holds them, made
+                // once: nothing allocated here may move while the rest is.
+                let room = pieces
+                    .iter()
+                    .map(|p| Heap::packed_slots(p.len()))
+                    .sum::<usize>()
+                    + Heap::size_of(Kind::Array, pieces.len());
+                self.ensure(room);
+                // Every piece of UTF-8 cut at UTF-8 is whole UTF-8.
+                let fields: Vec<Value> = pieces
+                    .iter()
+                    .map(|p| Value::Obj(self.heap.alloc_str(p)))
+                    .collect();
+                Value::Obj(self.heap.alloc(Kind::Array, 0, &fields))
+            }
             StringIndexOf => {
                 let hay = self.text_addr(arg(self, 0), "stringIndexOf")?;
                 let needle = self.text_bytes(arg(self, 1), "stringIndexOf")?;

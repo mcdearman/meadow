@@ -59,6 +59,14 @@ last release is under _Unreleased_.
 
 ### Changed
 
+- `Std.String.split`, and `Std.String.lines` with it, is one call into the
+  runtime for the whole string: `stringSplit`, a new primitive (code 131,
+  last in `meadow_hir::PRIMS` so no binder moves), finds every separator and
+  cuts every piece in Rust, where `split` made a search and a slice for each
+  piece. Its pieces are what they were. `benchmarks/`'s `wordfreq`, which
+  splits each line of its corpus, went from 332ms to 181ms on the default
+  runtime and from 132ms to 95ms on Silo, alternated back to back on one
+  machine.
 - `meadowup` decides colour as `meadow`'s REPL does: `NO_COLOR` turns it
   off, `CLICOLOR_FORCE` on, and otherwise a terminal is coloured unless
   `TERM` is `dumb` or `CLICOLOR` is `0`. A Windows console is coloured where

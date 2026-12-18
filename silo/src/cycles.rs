@@ -367,6 +367,10 @@ pub fn running() -> bool {
 /// One run of the three passes, over at most `batch` candidates and walking
 /// at most `budget` blocks. See the module docs.
 fn run(heap: &mut heap::Heap, batch: usize, budget: usize) {
+    // What a run frees takes the whole of `clean_block` -- a poisoned run
+    // quarantines it -- so emitted code takes nothing itself until the next
+    // allocation has asked the runtime again.
+    heap.stop();
     RUNNING.with(|r| r.set(true));
     struct Done;
     impl Drop for Done {

@@ -468,7 +468,9 @@ fun mathFunction (name : String) =
 @test fun aMegabyteRoundTripsInOneCall () =
   if hasC () then
     let n = 1048576 in
-    let bytes = stringToBytes (concatStrings (V.toArray (V.map (\_ -> "meadow!\n") (V.range 0 (n / 8))))) in
+    let bytes =
+      stringToBytes (concatStrings (V.toArray (V.map (\_ -> "meadow!\n") (V.range 0 (n / 8)))))
+    in
     let got = withBuffer n (\p -> (let _ = writeBytes p bytes in readBytes p n)) in
     assertTrue (got == Ok bytes) "every byte back"
   else ()

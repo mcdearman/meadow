@@ -138,7 +138,8 @@ fun vaTabulate f from to =
 fun vChunks wrap xs =
   let n = arrayLen xs in
   vaTabulate
-    (\k -> (let i = k * vWidth in wrap (arraySlice xs i (if i + vWidth < n then i + vWidth else n))))
+    (\k ->
+      (let i = k * vWidth in wrap (arraySlice xs i (if i + vWidth < n then i + vWidth else n))))
     0
     ((n + vWidth - 1) / vWidth)
 

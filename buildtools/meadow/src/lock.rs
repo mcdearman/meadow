@@ -186,6 +186,12 @@ impl Lock {
 
     /// Write the lockfile beside `dir`, but only when it would change: an
     /// untouched file keeps its timestamp, and nothing rebuilds for nothing.
+    ///
+    /// "Change" is in what it says, not in how its lines end. Git on Windows
+    /// with `core.autocrlf` checks the file out with CRLF; writing it back with
+    /// LF for no other reason shows a modified file whose diff is empty. So a
+    /// file that differs only in line endings is left alone, and one that
+    /// really changes keeps the line endings it had.
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         let path: PathBuf = dir.join(FILE);
         // One written under the former name is this file from now on. A
@@ -196,9 +202,18 @@ impl Lock {
             std::fs::rename(dir.join(FORMER), &path)?;
         }
         let text = self.render();
-        if std::fs::read_to_string(&path).is_ok_and(|had| had == text) {
+        let had = std::fs::read_to_string(&path).ok();
+        if had
+            .as_deref()
+            .is_some_and(|had| had.replace("\r\n", "\n") == text)
+        {
             return Ok(());
         }
+        let text = if had.as_deref().is_some_and(ends_lines_with_crlf) {
+            text.replace('\n', "\r\n")
+        } else {
+            text
+        };
         // A lockfile that is a link is written through, as it always was:
         // putting a file in its place would cut the link.
         if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -228,6 +243,12 @@ impl Lock {
             }
         }
     }
+}
+
+/// Whether `text` ends its lines with CRLF, as its first line does: how Git
+/// with `core.autocrlf` checks a file out on Windows.
+fn ends_lines_with_crlf(text: &str) -> bool {
+    text.find('\n').is_some_and(|i| text[..i].ends_with('\r'))
 }
 
 /// Where the lockfile for a build rooted at `entry` belongs.
@@ -409,6 +430,80 @@ mod tests {
             "and not left under the old one"
         );
         assert_eq!(Lock::load(&dir).packages, changed.packages);
+    }
+
+    fn pinned(rev: char) -> Lock {
+        Lock {
+            packages: vec![Locked {
+                name: "Dep".to_string(),
+                source: "git+https://example.com/dep?branch=master".to_string(),
+                version: None,
+                rev: rev.to_string().repeat(40),
+                tree: "b".repeat(40),
+            }],
+        }
+    }
+
+    /// Git on Windows checks the lock out with CRLF. Saving the same lock is
+    /// not a change: the file is not written, so its bytes and its timestamp
+    /// are as they were, and Git sees nothing modified.
+    #[test]
+    fn a_lock_that_differs_only_in_line_endings_is_left_alone() {
+        let dir = meadow_scratch::scratch!("meadow-lock-crlf-same-{}", std::process::id());
+        let lock = pinned('a');
+        let crlf = lock.render().replace('\n', "\r\n");
+        let path = dir.join(FILE);
+        std::fs::write(&path, &crlf).unwrap();
+        let then =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+        lock.save(&dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            crlf,
+            "not rewritten"
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            then,
+            "its timestamp kept"
+        );
+    }
+
+    /// A lock that really changes is written in the line endings it had, so
+    /// that its diff is the change and not every line.
+    #[test]
+    fn a_changed_lock_keeps_its_line_endings() {
+        let dir = meadow_scratch::scratch!("meadow-lock-crlf-changed-{}", std::process::id());
+        let path = dir.join(FILE);
+        std::fs::write(&path, pinned('a').render().replace('\n', "\r\n")).unwrap();
+        let changed = pinned('c');
+        changed.save(&dir).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written, changed.render().replace('\n', "\r\n"), "CRLF kept");
+        assert_eq!(Lock::load(&dir).packages, changed.packages, "and read back");
+    }
+
+    /// One with LF, or a new one, is written with LF, as it always was.
+    #[test]
+    fn a_changed_lock_with_lf_stays_lf() {
+        let dir = meadow_scratch::scratch!("meadow-lock-lf-changed-{}", std::process::id());
+        let path = dir.join(FILE);
+        pinned('a').save(&dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            pinned('a').render()
+        );
+        pinned('c').save(&dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            pinned('c').render()
+        );
     }
 
     #[test]

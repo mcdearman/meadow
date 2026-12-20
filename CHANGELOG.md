@@ -844,6 +844,10 @@ last release is under _Unreleased_.
 
 ### Fixed
 
+- `Meadow.lock` is no longer rewritten when only its line endings differ.
+  Git on Windows with `core.autocrlf` checks it out with CRLF, and every
+  build wrote it back with LF, so Git showed it modified with an empty diff.
+  A lock that really changes keeps the line endings it had.
 - An `@export` function with a parameter C cannot pass -- a `String`, say
   -- is refused, naming it and the parameter. It was left out of the
   library without a word, so a host only learnt of it when looking the

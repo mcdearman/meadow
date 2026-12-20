@@ -1,0 +1,118 @@
+# The edge builds: `master`, and whatever is finished and not merged yet,
+# built for every platform and published under the tag `edge` -- each time
+# `master` moves, and each time the branch `edge` is pushed to.
+#
+# `edge` tracks `master`. On a push to `master`, `master` is merged into the
+# branch `edge` (made from `master` if there is none), the merge is pushed,
+# and that is built: so an edge build is never behind the newest `master`.
+# Work not merged yet goes on the branch `edge` by hand, and is built at once;
+# nothing in it has to have been reviewed. Where `master` does not merge into
+# `edge` cleanly, the run fails and says so, and the branch is remade from
+# `master` and the work still wanted on it.
+#
+# Install it with `meadowup install edge`, and again for a newer one;
+# `meadowup install nightly` goes back.
+#
+# The builds are `release.yml`'s, called as `nightly.yml` calls it, with the
+# same checks first, of the commit `which` names. They say `nightly`, and so
+# does the release's name, as a meadowup from before the edge channel tells
+# one build of a moving tag from the next by a name of that shape, `nightly
+# <day> <commit>`; and a package's `@!feature(…)` and another language's
+# `requires` are met as a nightly meets them. The tag says it is the edge.
+
+name: edge
+
+on:
+  push:
+    branches: [master, edge]
+  workflow_dispatch:
+
+# Only the newest push is worth building.
+concurrency:
+  group: edge
+  cancel-in-progress: true
+
+# `statuses: read` is for `release.yml`: see `nightly.yml`.
+permissions:
+  contents: write
+  statuses: read
+
+jobs:
+  which:
+    name: which build it is
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.look.outputs.sha }}
+      date: ${{ steps.look.outputs.date }}
+      commit: ${{ steps.look.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: look
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.ref }}" = "refs/heads/edge" ]; then
+            # A push to `edge` itself: build what was pushed.
+            git checkout -q "${{ github.sha }}"
+          else
+            # `master` moved, or a run was asked for: bring `edge` up to it.
+            # A push made with this run's token starts no other run, so this
+            # one builds what it pushes.
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            # The branch and the tag share the name `edge`, so each is named
+            # in full.
+            git fetch -q origin refs/heads/master
+            master=$(git rev-parse FETCH_HEAD)
+            if git fetch -q origin refs/heads/edge 2>/dev/null; then
+              git checkout -q --detach FETCH_HEAD
+              if ! git merge --no-edit -m "Merge master into edge" "$master"; then
+                echo "::error::master does not merge into edge cleanly: remake the branch edge from master and the work still wanted on it"
+                exit 1
+              fi
+            else
+              git checkout -q --detach "$master"
+            fi
+            git push origin HEAD:refs/heads/edge
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: which
+    uses: ./.github/workflows/release.yml
+    with:
+      channel: nightly
+      date: ${{ needs.which.outputs.date }}
+      commit: ${{ needs.which.outputs.commit }}
+      ref: ${{ needs.which.outputs.sha }}
+
+  publish:
+    needs: [which, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.which.outputs.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: assets
+          path: artifacts
+      # The branch has the tag's name, so the tag is always named in full.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: nightly ${{ needs.which.outputs.date }} ${{ needs.which.outputs.commit }}
+          COMMIT: ${{ needs.which.outputs.commit }}
+        run: |
+          git tag -f edge
+          git push -f origin refs/tags/edge
+          gh release delete edge --repo "$GITHUB_REPOSITORY" --yes || true
+          gh release create edge $(find artifacts -type f) \
+            --repo "$GITHUB_REPOSITORY" \
+            --prerelease \
+            --title "$NAME" \
+            --notes "The branch \`edge\` as of $COMMIT: \`master\` and work that is not merged or reviewed yet. It may be wrong. Install it, or a newer one, with \`meadowup install edge\`; \`meadowup install nightly\` goes back."

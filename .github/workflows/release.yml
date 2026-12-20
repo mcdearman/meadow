@@ -39,6 +39,10 @@ on:
         description: "The commit a nightly is built from, short"
         type: string
         default: ""
+      ref:
+        description: "The commit to build, where it is not the one that started the run: the edge build's merge of `master` into `edge`"
+        type: string
+        default: ""
 
 # What `buildtools/meadow/build.rs` reads to decide the channel: a version's
 # tag is stable, a caller says what it is, and anything else is a build like
@@ -62,6 +66,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       # The commit a release is cut from, or a nightly built from, has usually
       # had the suite run on it before it was pushed, and says so: see
       # `scripts/checked-elsewhere.sh`. Then only what a tag adds is checked
@@ -71,7 +77,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/checked-elsewhere.sh "${{ github.repository }}" "${{ github.sha }}" | tee -a "$GITHUB_OUTPUT"
+        run: bash scripts/checked-elsewhere.sh "${{ github.repository }}" "${{ inputs.ref || github.sha }}" | tee -a "$GITHUB_OUTPUT"
       - name: Install Rust
         if: steps.checked.outputs.skip != 'true'
         run: rustup update stable
@@ -145,6 +151,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
 
       # The macos-26 image's Command Line Tools link against an SDK they
       # cannot read ("unknown architecture arm64e.x1-macos"). Xcode's own SDK,
@@ -315,6 +323,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -346,6 +356,7 @@ jobs:
       channel: ${{ inputs.channel || (github.ref_type == 'tag' && 'stable') || 'dev' }}
       date: ${{ inputs.date }}
       commit: ${{ inputs.commit }}
+      ref: ${{ inputs.ref }}
 
   # What is published, in one artifact: `meadowup` and `meadow-fmt` for each
   # target, the extensions, and for each target its toolchain -- MeadowBoot's archive
@@ -413,6 +424,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
 
       - uses: actions/download-artifact@v4
         with:

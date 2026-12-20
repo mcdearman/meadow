@@ -229,21 +229,42 @@ const FLOOR: usize = 4096;
 pub type Word = u64;
 
 /// A heap: one per green thread (`crate::ctx`), freed with it.
+///
+/// Laid out as C would, for its first four fields' sake: emitted code takes a
+/// clean block itself, without calling [`acquire`], while [`Heap::budget`]
+/// says it may (`meadow_llvm::emit`'s `@mw.acquire`, whose offsets
+/// [`FAST_PATH`] checks).
+#[repr(C)]
 pub struct Heap {
-    /// The clean blocks of each size class: the first, whose word 0 is the
-    /// next, and so on to a null. A list through the blocks themselves is a
-    /// load and a store to take one or give one back, and never grows.
-    clean: [*mut Word; CLASSES],
-    /// Blocks whose last reference was erased, and how far into their fields
-    /// erasing has got.
-    pub(crate) pending: Vec<(*mut Word, usize)>,
-    chunk: *mut Word,
-    left: usize,
+    /// How many more blocks emitted code may take straight from [`Heap::clean`]
+    /// -- adding one to `live` and `acquired` as it does, and nothing else --
+    /// before it must call [`acquire`] again: `0` whenever an allocation has
+    /// anything else to do. Granted only at the end of [`acquire_in`], by
+    /// [`Heap::grant`], and taken back ([`Heap::stop`]) by whatever gives an
+    /// allocation work: a block pending, a trace's phase, a cycle collection
+    /// coming due. So a block taken without calling in is one the runtime
+    /// would have handed out with nothing more to do than that.
+    pub(crate) budget: i64,
     /// Blocks acquired and not yet clean: what a leak check counts.
     live: isize,
     /// Blocks acquired at all: what a block built in one the program already
     /// had -- reuse, see `meadow-llvm`'s `linear` -- saves.
     acquired: u64,
+    /// Whether a block that is clean may go straight back on its list, by
+    /// emitted code (`@mw.clean`) or [`Heap::clean_block`]'s first test, when
+    /// the budget is not `0`: `1` unless every freed block is to be poisoned
+    /// and never handed out again (`MEADOW_SILO_POISON`), which is fixed for
+    /// the run. A word, for the emitted code's one load.
+    fast_free: u64,
+    /// The clean blocks of each size class: the first, whose word 1 is the
+    /// next, and so on to a null. A list through the blocks themselves is a
+    /// load and a store to take one or give one back, and never grows.
+    clean: [*mut Word; CLASSES],
+    /// Blocks whose last reference was erased, and how far into their fields
+    /// erasing has got. Pushed to only by [`Heap::defer`].
+    pub(crate) pending: Vec<(*mut Word, usize)>,
+    chunk: *mut Word,
+    left: usize,
     /// Which, when a leak check asks: see [`tracking`].
     blocks: Option<std::collections::HashSet<usize>>,
     /// Blocks whose count went down without reaching zero: where the cycle
@@ -305,12 +326,14 @@ pub struct Heap {
 impl Heap {
     pub fn new() -> Heap {
         Heap {
+            budget: 0,
+            live: 0,
+            acquired: 0,
+            fast_free: u64::from(!(poisoning() && !poison_collector_only())),
             clean: [std::ptr::null_mut(); CLASSES],
             pending: Vec::new(),
             chunk: std::ptr::null_mut(),
             left: 0,
-            live: 0,
-            acquired: 0,
             blocks: tracking().then(std::collections::HashSet::new),
             candidates: Vec::new(),
             oversized: Vec::new(),
@@ -703,7 +726,31 @@ pub fn died_in(c: *mut crate::ctx::Ctx, v: Word) {
         set_word(v, 1, (word(v, 1) | DEAD) & !(3 << COLOUR_SHIFT));
         return;
     }
-    with_in(c, |h| h.pending.push((ptr(v), 0)));
+    // A step's worth of its fields erased now rather than at some later
+    // allocation: the same bounded work, but nothing is left pending -- and
+    // so nothing stops the allocations after it from taking the fast path
+    // (`Heap::budget`) -- unless the block is bigger than a step, or held a
+    // block that is not a leaf and has gone with it.
+    with_in(c, |h| h.erase_from(ptr(v), 0));
+}
+
+/// Has the block at `v` nothing in it to erase -- no field that is a
+/// reference, by the same reckoning [`Heap::erase_from`] makes? A string, a
+/// big integer, an array of numbers, a constructor of numbers. One with more
+/// fields than a [`STEP`] is not asked about, and counts as not.
+fn leaf(v: Word) -> bool {
+    let k = kind(v);
+    if k == STRING || k == BIGINT {
+        return true;
+    }
+    let n = len(v);
+    if n == 0 {
+        return true;
+    }
+    if word(v, 1) & UNIFORM != 0 {
+        return field_desc(v, 0) != meadow_rt::desc::REF;
+    }
+    n <= STEP && (0..n).all(|i| field_desc(v, i) != meadow_rt::desc::REF)
 }
 
 /// A block of `words` words, count 0, the rest for the caller to write.
@@ -714,6 +761,21 @@ pub fn acquire(words: usize) -> Word {
 /// [`acquire`], from context `c`'s heap.
 pub fn acquire_in(c: *mut crate::ctx::Ctx, words: usize) -> Word {
     with_in(c, |h| {
+        // What emitted code does itself (`@mw.acquire`), for the runtime's
+        // own blocks: the budget says there is nothing else to do.
+        if h.budget > 0 && words < CLASSES && !h.clean[words].is_null() {
+            let p = h.clean[words];
+            // Safety: a clean block, whose word 1 is the next.
+            h.clean[words] = unsafe { *p.add(1) } as *mut Word;
+            h.budget -= 1;
+            h.live += 1;
+            h.acquired += 1;
+            return p as Word;
+        }
+        // Everything below -- erasing, a collection, a trace's poll -- runs
+        // with no budget, so that what it frees takes the whole of
+        // `clean_block`; what it leaves is granted afresh at the end.
+        h.stop();
         // Work off what is pending: one step always, more while nothing clean
         // of this size is to be had.
         h.step();
@@ -737,8 +799,71 @@ pub fn acquire_in(c: *mut crate::ctx::Ctx, words: usize) -> Word {
         if let Some(b) = &mut h.blocks {
             b.insert(p as usize);
         }
+        h.grant();
         p
     })
+}
+
+/// Is the fast path turned off? `MEADOW_SILO_SLOW_ALLOC`: every allocation
+/// calls [`acquire`], as before there was one -- to measure what it saves, or
+/// to rule it out.
+fn slow_alloc() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MEADOW_SILO_SLOW_ALLOC").is_some())
+}
+
+/// Where emitted code finds what the fast path reads, from the context it is
+/// handed: `meadow_llvm::emit`'s `@mw.acquire` writes these same numbers.
+pub const FAST_PATH: [usize; 5] = [16, 24, 32, 40, 48];
+const _: () = {
+    let heap = std::mem::offset_of!(crate::ctx::Ctx, heap);
+    assert!(heap + std::mem::offset_of!(Heap, budget) == FAST_PATH[0]);
+    assert!(heap + std::mem::offset_of!(Heap, live) == FAST_PATH[1]);
+    assert!(heap + std::mem::offset_of!(Heap, acquired) == FAST_PATH[2]);
+    assert!(heap + std::mem::offset_of!(Heap, fast_free) == FAST_PATH[3]);
+    assert!(heap + std::mem::offset_of!(Heap, clean) == FAST_PATH[4]);
+};
+
+impl Heap {
+    /// Let emitted code take clean blocks itself, as many as it can before
+    /// anything would be due -- or none, if anything an allocation does
+    /// besides take a block is to do: a block pending, a trace marking or
+    /// sweeping (each new block marked, each freed one held back), a leak
+    /// check (each block recorded), memory being counted.
+    pub(crate) fn grant(&mut self) {
+        let quiet = self.pending.is_empty()
+            && !self.trace.black
+            && !self.trace.limbo_on
+            && self.blocks.is_none()
+            && !crate::memory::on()
+            && !slow_alloc();
+        self.budget = if quiet {
+            // Until the next cycle collection or trace is due: either asks
+            // about `live` reaching a mark at every allocation.
+            let live = self.live_blocks();
+            let mut room = self.run_at.saturating_sub(live);
+            if crate::cycles::tracing() {
+                room = room.min(self.trace.at.saturating_sub(live));
+            }
+            room.min(i64::MAX as usize) as i64
+        } else {
+            0
+        };
+    }
+
+    /// Take the budget back: the next allocation calls in.
+    #[inline]
+    pub(crate) fn stop(&mut self) {
+        self.budget = 0;
+    }
+
+    /// Put a block on the pending list, `from` fields into it: an allocation
+    /// now has erasing to do, so emitted code may not take a block without it.
+    #[inline]
+    pub(crate) fn defer(&mut self, p: *mut Word, from: usize) {
+        self.pending.push((p, from));
+        self.stop();
+    }
 }
 
 /// Is the leak check on? `MEADOW_SILO_LEAKS`.
@@ -989,6 +1114,7 @@ impl Heap {
     /// than it already was. Never further -- a mark that moved with the heap
     /// would never be reached.
     fn schedule(&mut self) {
+        self.stop();
         if self.candidates.len() >= self.trigger {
             self.run_at = 0;
         } else if self.run_at == usize::MAX {
@@ -1002,6 +1128,7 @@ impl Heap {
     /// for a doubling of the heap, or for [`crate::cycles::TRIGGER`]
     /// candidates, whichever comes first. See [`Heap::run_at`].
     pub(crate) fn reschedule(&mut self) {
+        self.stop();
         if self.candidates.is_empty() {
             self.draining = false;
         }
@@ -1099,7 +1226,7 @@ impl Heap {
             let words = size(v);
             self.clean_block(ptr(v), words);
         } else {
-            self.pending.push((ptr(v), 0));
+            self.defer(ptr(v), 0);
         }
     }
 
@@ -1111,7 +1238,7 @@ impl Heap {
         // Safety: a live block's count.
         let rc = unsafe { &mut *(x as *mut u32) };
         if *rc == 0 {
-            self.pending.push((ptr(x), 0));
+            self.defer(ptr(x), 0);
         } else {
             let region = *rc > REGION_FLOOR;
             *rc -= 1;
@@ -1157,6 +1284,25 @@ impl Heap {
     }
 
     pub(crate) fn clean_block(&mut self, p: *mut Word, words: usize) {
+        // What emitted code does itself (`@mw.clean`): with a budget there is
+        // no trace holding blocks back, no leak check and no count of memory,
+        // so a block of a size class, which no cycle can run through, goes
+        // straight back on its list.
+        // Safety: the block's header, which nothing has written over yet.
+        if self.budget > 0
+            && self.fast_free != 0
+            && words < CLASSES
+            && unsafe { *p.add(1) } & MUTABLE == 0
+        {
+            self.live -= 1;
+            // Safety: a block of `words` words, which nothing reads any more.
+            unsafe {
+                *p = (*p & !(FREE as Word)) | FREE as Word;
+                *p.add(1) = self.clean[words] as Word;
+            }
+            self.clean[words] = p;
+            return;
+        }
         // While a trace marks, nothing freed is handed out again: the marker
         // may yet read it. See `crate::trace`.
         if self.trace.limbo_on {
@@ -1213,54 +1359,122 @@ impl Heap {
         let Some((p, from)) = self.pending.pop() else {
             return;
         };
+        self.erase_from(p, from);
+    }
+
+    /// Erase up to [`STEP`] fields of the dead block at `p`, from field
+    /// `from`: a field whose block this was the last reference to is [`dead`]
+    /// in turn. If that was its last field the block is clean; if not, the rest
+    /// waits on the pending list. Bounded either way: at most `STEP` fields,
+    /// and a leaf for each -- never a walk.
+    ///
+    /// [`dead`]: Heap::dead
+    fn erase_from(&mut self, p: *mut Word, from: usize) {
         let v = p as Word;
         let n = len(v);
         let to = (from + STEP).min(n);
-        let first = first_field(v);
-        let refs = kind(v) != STRING && kind(v) != BIGINT;
-        let cycles = crate::cycles::trial();
-        if refs {
-            for i in from..to {
-                let d = field_desc(v, i);
-                let x = word(v, first + i);
-                if d == meadow_rt::desc::REF && is_block(x) {
-                    // Safety: a live block's count.
-                    let rc = unsafe { &mut *(x as *mut u32) };
-                    if *rc == 0 {
-                        if cycles && buffered(x) {
-                            set_word(x, 1, word(x, 1) | DEAD);
-                        } else {
-                            self.pending.push((ptr(x), 0));
+        let k = kind(v);
+        let refs = k != STRING && k != BIGINT;
+        if refs && from < to {
+            let cycles = crate::cycles::trial();
+            if uniform(v) {
+                // One descriptor for every field: either all of them are
+                // references, or none is.
+                if field_desc(v, 0) == meadow_rt::desc::REF {
+                    for i in from..to {
+                        self.erase_field(word(v, 2 + i), cycles);
+                    }
+                }
+            } else {
+                // Sixteen descriptors to a word, each word read once.
+                let first = 2 + n.div_ceil(16);
+                let mut i = from;
+                while i < to {
+                    let descs = word(v, 2 + i / 16);
+                    let end = ((i / 16 + 1) * 16).min(to);
+                    while i < end {
+                        if (descs >> (4 * (i % 16))) & 15 == meadow_rt::desc::REF as u64 {
+                            self.erase_field(word(v, first + i), cycles);
                         }
-                    } else {
-                        let region = *rc > REGION_FLOOR;
-                        *rc -= 1;
-                        if region {
-                            // Safety: the count says it is inside a region.
-                            unsafe { crate::region::erased(x) };
-                        } else if cycles && matches!(kind(x), CELL | MUT_ARRAY) {
-                            self.candidate(x);
-                        }
+                        i += 1;
                     }
                 }
             }
         }
         if to < n && refs {
-            self.pending.push((p, to));
+            self.defer(p, to);
         } else {
-            finalize(v);
-            if let Some(erased) = &mut self.erased {
-                *erased.entry((kind(v), meta(v))).or_default() += 1;
-            }
-            let words = size(v);
-            self.clean_block(p, words);
+            self.finish(p);
         }
+    }
+
+    /// One reference fewer to `x`, a field a dead block held that is
+    /// described as a reference: what [`Heap::erase_from`] does to each.
+    #[inline]
+    fn erase_field(&mut self, x: Word, cycles: bool) {
+        if !is_block(x) {
+            return;
+        }
+        // Safety: a live block's count.
+        let rc = unsafe { &mut *(x as *mut u32) };
+        if *rc == 0 {
+            if cycles && buffered(x) {
+                set_word(x, 1, word(x, 1) | DEAD);
+            } else {
+                self.dead(x);
+            }
+        } else {
+            let region = *rc > REGION_FLOOR;
+            *rc -= 1;
+            if region {
+                // Safety: the count says it is inside a region.
+                unsafe { crate::region::erased(x) };
+            } else if cycles && matches!(kind(x), CELL | MUT_ARRAY) {
+                self.candidate(x);
+            }
+        }
+    }
+
+    /// The block at `x` has just lost its last reference, while another was
+    /// being erased: a leaf, with nothing in it to erase, is clean at once;
+    /// anything else waits its turn on the pending list, so that erasing one
+    /// block never goes on to erase what it held, and what that held.
+    fn dead(&mut self, x: Word) {
+        if leaf(x) {
+            self.finish(ptr(x));
+        } else {
+            self.defer(ptr(x), 0);
+        }
+    }
+
+    /// The dead block at `p` has had all its fields erased: it lets go of what
+    /// it holds outside the heap, and is clean.
+    fn finish(&mut self, p: *mut Word) {
+        let v = p as Word;
+        finalize(v);
+        if let Some(erased) = &mut self.erased {
+            *erased.entry((kind(v), meta(v))).or_default() += 1;
+        }
+        let words = size(v);
+        self.clean_block(p, words);
     }
 }
 
 /// What a block that is going lets go of outside the heap: a continuation's
 /// segments, a thread's or a `TVar`'s handle, a compact's region.
+#[inline]
 pub(crate) fn finalize(v: Word) {
+    // Almost every block lets go of nothing outside the heap: one test for
+    // the four kinds that do.
+    let k = kind(v);
+    if k != STACK && k != TASK && k != TVAR && k != COMPACT {
+        return;
+    }
+    finalize_outside(v);
+}
+
+#[cold]
+fn finalize_outside(v: Word) {
     // A continuation nobody can resume now: its segments go.
     if kind(v) == STACK {
         crate::segments::discard(meta(v));

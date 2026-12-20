@@ -59,6 +59,26 @@ last release is under _Unreleased_.
 
 ### Changed
 
+- Silo allocates and frees without calling its runtime where there is
+  nothing else to do. The heap keeps a budget of blocks that emitted code may
+  take from a size class's clean list itself, granted only while nothing is
+  pending, no trace is marking or sweeping, no collection is nearer, and no
+  leak check or memory count is on; a block whose fields were moved out goes
+  back on its list the same way. The last reference to a block now erases a
+  step's worth of its fields at once, and a leaf it held -- a string, a
+  number's box, anything with no reference in it -- is clean at once, so the
+  pending list is empty in most programs and the budget holds. Counting is as
+  exact as it was: only where the work is done moved, and every operation is
+  still bounded. `benchmarks/`'s `wordfreq` on Silo went from 85ms to 69ms;
+  `MEADOW_SILO_SLOW_ALLOC` turns the fast path off.
+- `Std.String.split`, and `Std.String.lines` with it, is one call into the
+  runtime for the whole string: `stringSplit`, a new primitive (code 131,
+  last in `meadow_hir::PRIMS` so no binder moves), finds every separator and
+  cuts every piece in Rust, where `split` made a search and a slice for each
+  piece. Its pieces are what they were. `benchmarks/`'s `wordfreq`, which
+  splits each line of its corpus, went from 332ms to 181ms on the default
+  runtime and from 132ms to 95ms on Silo, alternated back to back on one
+  machine.
 - `meadowup` decides colour as `meadow`'s REPL does: `NO_COLOR` turns it
   off, `CLICOLOR_FORCE` on, and otherwise a terminal is coloured unless
   `TERM` is `dumb` or `CLICOLOR` is `0`. A Windows console is coloured where
@@ -322,6 +342,13 @@ last release is under _Unreleased_.
 - An `@export` function may take and answer a `Std.Ffi.Ptr`, which C passes
   as the address it is (`void *`): a host hands a Meadow function a buffer,
   and Meadow reads and writes it through `Std.Ffi`.
+- `Std.Ffi.writeBytes` and `Std.Ffi.readBytes` copy a whole `#[UInt8]` to C's
+  memory and so many bytes back out of it, in one call, on every runtime --
+  Glade's interpreter, JIT and native executables, Silo, and the CEK machine.
+  `writeInts p 1` and `readUnsigned p 1` took a `Vector Int` a byte at a
+  time: a 12 MB round trip that took around 18 seconds that way takes
+  40 milliseconds. `Std.Ffi.withText` copies its text this way now. Under
+  them are two new `Process` operations, `ffiWriteBytes` and `ffiReadBytes`.
 - `meadowup` installs Idyll on Android (Termux on a phone), as it does Meadow,
   from a release that carries a build for it. Android is an experimental
   target of Idyll's: a release without one says so, rather than Idyll being
@@ -821,6 +848,22 @@ last release is under _Unreleased_.
   -- is refused, naming it and the parameter. It was left out of the
   library without a word, so a host only learnt of it when looking the
   function up failed.
+- A Glade program making large objects faster than its old generation's
+  marking freed them could stop with "the old generation has used up its
+  address space" with little of it alive: a 12 MB round trip through
+  `Std.Ffi.writeInts` and `readUnsigned` did. Past half its addresses every
+  collection is a whole cycle, and that kind of collection gave back no empty
+  blocks, which are all a large object can be put in; and the generation
+  counted itself half full by its table of blocks, which never shrinks, so
+  once there it stayed. It now gives the empty blocks back, and counts the
+  blocks it holds.
+- `Vector.fromArray` -- and so `vecFromArray`, what a `[…]` literal is -- is
+  no longer quadratic in the number of 32-element pieces of the array on
+  Glade, which copies an array to push to it. A vector of 1.2 million
+  elements took a second and 5.8 GiB of garbage to build, and one of 12
+  million was most of the 531 GiB and 16 minutes that round trip took once
+  it no longer ran out; the first now takes a quarter of a second and
+  650 MiB, and the round trip 40 seconds on the interpreter.
 - On Silo, recursion inside the handlers around a program's work goes as
   deep as it does outside them. The body of a `handle` runs on a stack
   segment of its own, and every segment was 256 MiB, a quarter of the

@@ -126,14 +126,29 @@ Freeing is the paper's, and it is what makes every operation constant work: no
 erase ever walks a structure.
 
 - **Erasing** a block with other references decrements its count. Erasing the
-  last reference puts the block on the _pending_ list **with its fields still
-  in it** -- they are not erased yet.
+  last reference erases a step's worth of the block's own fields -- at most a
+  fixed number -- there and then. A field whose block that was the last
+  reference to is clean at once if it is a leaf, with nothing in it to erase
+  (a string, a big integer, a constructor of numbers); anything else goes on
+  the _pending_ list **with its fields still in it**, as does the rest of a
+  block bigger than a step. So erasing one block never goes on to erase what
+  it held, and what that held: a list of a million nodes is still taken apart
+  a node per acquisition.
 - **Acquiring** a block for a `let` or a `new` first erases some fields of a
   pending block -- at most a fixed number, so a big array is worked through
   across many acquisitions -- and a pending block whose fields are all erased
   is clean. Then it takes a clean block of its size class if there is one,
   working through more of the pending list while there is not, and fresh
   memory last.
+- **The fast path.** When an acquisition has nothing to do but take a clean
+  block -- nothing pending, no trace marking or sweeping, no collection or
+  trace due sooner, no leak check or memory count -- the runtime says so with
+  a _budget_ in the heap, the number of blocks that may be taken before
+  anything could be due. While it lasts, emitted code takes a clean block
+  from its list itself, and puts a block whose fields were moved out back on
+  its list itself, without calling the runtime (`@mw.acquire`, `@mw.clean`).
+  Anything that gives an acquisition work takes the budget back.
+  `MEADOW_SILO_SLOW_ALLOC` turns it off.
 - **Loading** fields in a `switch` or an `invoke` (the paper's `release`):
   when the block's count is 0, the fields move out -- nobody else can see them
   -- and the block is clean at once, with no counts touched; otherwise the

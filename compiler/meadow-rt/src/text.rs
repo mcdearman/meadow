@@ -45,6 +45,43 @@ pub fn index_of(hay: &[u8], needle: &[u8], from: i64) -> i64 {
         .map_or(-1, |i| (start + i) as i64)
 }
 
+/// `hay` cut at every occurrence of `sep`, each piece borrowed from it: one
+/// more piece than there are separators, so adjacent separators leave an
+/// empty piece between them and one at either end leaves one there. An empty
+/// `sep` leaves `hay` whole, since cutting on nothing has no useful answer.
+///
+/// A match of UTF-8 in UTF-8 starts and ends on a character's boundary, so
+/// every piece of a string is itself whole UTF-8.
+pub fn split<'a>(hay: &'a [u8], sep: &[u8]) -> Vec<&'a [u8]> {
+    if sep.is_empty() {
+        return vec![hay];
+    }
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    // A one-byte separator -- a space, a comma, a newline -- is nearly every
+    // split there is, and wants no window.
+    if let [b] = *sep {
+        while let Some(k) = hay[i..].iter().position(|c| *c == b) {
+            out.push(&hay[start..i + k]);
+            i += k + 1;
+            start = i;
+        }
+    } else {
+        while i + sep.len() <= hay.len() {
+            if hay[i..].starts_with(sep) {
+                out.push(&hay[start..i]);
+                i += sep.len();
+                start = i;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    out.push(&hay[start..]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,5 +103,24 @@ mod tests {
         assert_eq!(index_of(b"hello", b"", 2), 2);
         assert_eq!(index_of(b"hello", b"", 9), -1);
         assert_eq!(index_of(b"hi", b"hello", 0), -1);
+    }
+
+    #[test]
+    fn splitting_leaves_every_piece_between_separators() {
+        let cut = |h: &str, s: &str| -> Vec<String> {
+            split(h.as_bytes(), s.as_bytes())
+                .into_iter()
+                .map(|p| String::from_utf8(p.to_vec()).unwrap())
+                .collect()
+        };
+        assert_eq!(cut("a,b,c", ","), ["a", "b", "c"]);
+        assert_eq!(cut("a,,b", ","), ["a", "", "b"]);
+        assert_eq!(cut(",a,", ","), ["", "a", ""]);
+        assert_eq!(cut("a", ","), ["a"]);
+        assert_eq!(cut("", ","), [""]);
+        assert_eq!(cut("abc", ""), ["abc"]);
+        assert_eq!(cut("a::b:::c", "::"), ["a", "b", ":c"]);
+        assert_eq!(cut("aaaa", "aa"), ["", "", ""]);
+        assert_eq!(cut("é—é", "—"), ["é", "é"]);
     }
 }

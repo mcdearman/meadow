@@ -791,10 +791,7 @@ impl<'p> Module<'p> {
         f.i(format!("{last} = icmp eq i32 {rc}, 0"));
         f.i(format!("br i1 {last}, label %{clean}, label %{shared}"));
         f.label(&clean);
-        f.i(format!(
-            "call void @meadow_clean(i64 {}, i64 {v})",
-            self.cx()
-        ));
+        f.i(format!("call void @mw.clean(i64 {}, i64 {v})", self.cx()));
         f.i(format!("br label %{done}"));
         f.label(&shared);
         let rc2 = f.t();
@@ -932,11 +929,29 @@ impl<'p> Module<'p> {
         f.i(format!("br i1 {has}, label %{give}, label %{on}"));
         f.label(&give);
         f.i(format!(
-            "call void @meadow_clean(i64 {}, i64 {token})",
+            "call void @mw.clean(i64 {}, i64 {token})",
             self.cx()
         ));
         f.i(format!("br label %{on}"));
         f.label(&on);
+    }
+
+    /// A fresh block of `words` words, count 0, for the caller to write:
+    /// through `@mw.acquire`, which takes it from its size class's clean list
+    /// itself when nothing else is due, for a block small enough to have a
+    /// size class; from `meadow_acquire` for one that is not.
+    fn acquire(&self, f: &mut Fun, words: usize) -> String {
+        let b = f.t();
+        let via = if words < CLASSES {
+            "mw.acquire"
+        } else {
+            "meadow_acquire"
+        };
+        f.i(format!(
+            "{b} = call i64 @{via}(i64 {}, i64 {words})",
+            self.cx()
+        ));
+        b
     }
 
     /// A closure whose first method is `base` in the method table.
@@ -958,12 +973,7 @@ impl<'p> Module<'p> {
             return v;
         }
         let n = vals.len();
-        let b = f.t();
-        f.i(format!(
-            "{b} = call i64 @meadow_acquire(i64 {}, i64 {})",
-            self.cx(),
-            2 + n.div_ceil(16) + n
-        ));
+        let b = self.acquire(f, 2 + n.div_ceil(16) + n);
         // Written as method 0 -- the number itself must not be in the text --
         // and then again with what was read: LLVM drops the first store.
         self.write_block(f, &b, kind::CLOSURE, 0, vals, descs, None);
@@ -1012,12 +1022,7 @@ impl<'p> Module<'p> {
         let dw = n.div_ceil(16);
         match reuse {
             None => {
-                let b = f.t();
-                f.i(format!(
-                    "{b} = call i64 @meadow_acquire(i64 {}, i64 {})",
-                    self.cx(),
-                    2 + dw + n
-                ));
+                let b = self.acquire(f, 2 + dw + n);
                 self.write_block(f, &b, kind, meta, vals, descs, None);
                 b
             }
@@ -1037,12 +1042,7 @@ impl<'p> Module<'p> {
                 f.label(&keep_end);
                 f.i(format!("br label %{join}"));
                 f.label(&fresh);
-                let a = f.t();
-                f.i(format!(
-                    "{a} = call i64 @meadow_acquire(i64 {}, i64 {})",
-                    self.cx(),
-                    2 + dw + n
-                ));
+                let a = self.acquire(f, 2 + dw + n);
                 self.write_block(f, &a, kind, meta, vals, descs, None);
                 let fresh_end = f.b();
                 f.i(format!("br label %{fresh_end}"));
@@ -2603,7 +2603,12 @@ impl<'p> Module<'p> {
                         "; A Meadow program, compiled by meadow-llvm: part {i}.\n"
                     );
                     out.push_str(RUNTIME);
-                    out.push_str(&helpers(self.cycles == 1, self.regions, self.cycles == 2));
+                    out.push_str(&helpers(
+                        self.cycles == 1,
+                        self.regions,
+                        self.cycles == 2,
+                        self.threaded,
+                    ));
                     // Of no stated length: how many methods the program has
                     // is not this unit's to say, and would be one more thing
                     // that changed its text when another unit changed.
@@ -2685,7 +2690,12 @@ impl<'p> Module<'p> {
         let mut out = String::new();
         let _ = writeln!(out, "; A Meadow program, compiled by meadow-llvm.\n");
         out.push_str(RUNTIME);
-        out.push_str(&helpers(self.cycles == 1, self.regions, self.cycles == 2));
+        out.push_str(&helpers(
+            self.cycles == 1,
+            self.regions,
+            self.cycles == 2,
+            self.threaded,
+        ));
         out.push_str(&invokers(self.cc, self.threaded));
         let _ = writeln!(out, "@meadow_silo_{fingerprint} = external global i8");
         let _ = writeln!(
@@ -3502,7 +3512,7 @@ fn export_fn(
 /// block whose count went down without reaching zero to the collector, which
 /// is where a cycle is noticed (`silo/src/cycles.rs`); one that cannot has no
 /// such call anywhere in it.
-fn helpers(cycles: bool, regions: bool, barriers: bool) -> String {
+fn helpers(cycles: bool, regions: bool, barriers: bool, threaded: bool) -> String {
     // The test before the call is inline, and on a program that makes no
     // cycles it is the whole cost, so it is one mask and one compare against
     // a constant. A block is worth keeping only if it is a `Ref` or a mutable
@@ -3569,7 +3579,160 @@ noreg:
     HELPERS
         .replace("; region-share\n", &share_tail)
         .replace("; candidate\n", &erase_tail)
+        + &acquire_helper(threaded, cycles)
         + cold
+}
+
+/// Size classes the runtime keeps a clean list for: `silo::heap::CLASSES`.
+const CLASSES: usize = 128;
+
+/// `@mw.acquire`: a block of `%words` words, taken from its size class's clean
+/// list where the heap's budget says that is all an allocation has to do, and
+/// from `meadow_acquire` otherwise. The runtime grants the budget only when
+/// nothing else is due -- nothing pending to erase, no trace marking or
+/// sweeping, no leak check, no collection nearer than the budget -- and takes
+/// it back the moment anything is (`silo::heap::Heap::budget`). So the fast
+/// path is the slow one with the bookkeeping that had nothing to do left out:
+/// it adds one to `live` and to `acquired`, as `acquire` does, and nothing
+/// else. Called with a constant `%words`, the list's address folds.
+///
+/// The offsets are those of `silo::heap::FAST_PATH`, which the runtime checks
+/// against its own layout: the budget, `live`, `acquired`, `fast_free` and the
+/// lists, from the context. A program with one thread has no context in hand, and reads
+/// the one the runtime exports.
+///
+/// `@mw.clean` is the other half: a block whose fields were moved out by its
+/// last reference goes back on its list itself, under the same budget and
+/// the heap's `fast_free`, where it is of a size class and not an array (whose
+/// size wants working out) or a block a cycle can run through (which the
+/// trace counts). With trial deletion, a block may be waiting in the
+/// candidate buffer, so every clean asks the runtime.
+fn acquire_helper(threaded: bool, trial: bool) -> String {
+    let (global, context) = if threaded {
+        (
+            "",
+            "  %c = inttoptr i64 %ctx to ptr
+",
+        )
+    } else {
+        (
+            "@meadow_ctx_single = external global ptr
+",
+            "  %c = load ptr, ptr @meadow_ctx_single
+",
+        )
+    };
+    let clean = if trial {
+        "
+define internal void @mw.clean(i64 %ctx, i64 %v) alwaysinline {
+entry:
+  call void @meadow_clean(i64 %ctx, i64 %v)
+  ret void
+}
+"
+        .to_string()
+    } else {
+        format!(
+            "
+define internal void @mw.clean(i64 %ctx, i64 %v) alwaysinline {{
+entry:
+{context}  %none = icmp eq ptr %c, null
+  br i1 %none, label %slow, label %budget, !prof !1
+budget:
+  %bp = getelementptr i8, ptr %c, i64 16
+  %left = load i64, ptr %bp
+  %may = icmp sgt i64 %left, 0
+  %ffp = getelementptr i8, ptr %c, i64 40
+  %ff = load i64, ptr %ffp
+  %free = icmp ne i64 %ff, 0
+  %both = and i1 %may, %free
+  br i1 %both, label %kind, label %slow, !prof !2
+kind:
+  %p = inttoptr i64 %v to ptr
+  %w1p = getelementptr i64, ptr %p, i64 1
+  %w1 = load i64, ptr %w1p
+  %k = and i64 %w1, 255
+  %arr = icmp eq i64 %k, 4
+  %mut = and i64 %w1, 262144
+  %ismut = icmp ne i64 %mut, 0
+  %odd = or i1 %arr, %ismut
+  br i1 %odd, label %slow, label %size, !prof !1
+size:
+  %w0 = load i64, ptr %p
+  %len = lshr i64 %w0, 32
+  %uni = and i64 %w1, 4096
+  %isuni = icmp ne i64 %uni, 0
+  %len15 = add i64 %len, 15
+  %dws = lshr i64 %len15, 4
+  %mixed = add i64 %dws, 2
+  %first = select i1 %isuni, i64 2, i64 %mixed
+  %words = add i64 %first, %len
+  %big = icmp uge i64 %words, {CLASSES}
+  br i1 %big, label %slow, label %fast, !prof !1
+fast:
+  %w0f = or i64 %w0, 4294967295
+  store i64 %w0f, ptr %p
+  %off0 = shl i64 %words, 3
+  %off = add i64 %off0, 48
+  %slot = getelementptr i8, ptr %c, i64 %off
+  %next = load i64, ptr %slot
+  store i64 %next, ptr %w1p
+  store ptr %p, ptr %slot
+  %livep = getelementptr i8, ptr %c, i64 24
+  %live = load i64, ptr %livep
+  %live2 = sub i64 %live, 1
+  store i64 %live2, ptr %livep
+  ret void
+slow:
+  call void @meadow_clean(i64 %ctx, i64 %v)
+  ret void
+}}
+"
+        )
+    };
+    format!(
+        "{global}
+define internal i64 @mw.acquire(i64 %ctx, i64 %words) alwaysinline {{
+entry:
+{context}  %none = icmp eq ptr %c, null
+  br i1 %none, label %slow, label %budget, !prof !1
+budget:
+  %bp = getelementptr i8, ptr %c, i64 16
+  %left = load i64, ptr %bp
+  %may = icmp sgt i64 %left, 0
+  br i1 %may, label %look, label %slow, !prof !2
+look:
+  %off0 = shl i64 %words, 3
+  %off = add i64 %off0, 48
+  %slot = getelementptr i8, ptr %c, i64 %off
+  %p = load ptr, ptr %slot
+  %has = icmp ne ptr %p, null
+  br i1 %has, label %fast, label %slow, !prof !2
+fast:
+  %nextp = getelementptr i64, ptr %p, i64 1
+  %next = load ptr, ptr %nextp
+  store ptr %next, ptr %slot
+  %left2 = sub i64 %left, 1
+  store i64 %left2, ptr %bp
+  %livep = getelementptr i8, ptr %c, i64 24
+  %live = load i64, ptr %livep
+  %live2 = add i64 %live, 1
+  store i64 %live2, ptr %livep
+  %acqp = getelementptr i8, ptr %c, i64 32
+  %acq = load i64, ptr %acqp
+  %acq2 = add i64 %acq, 1
+  store i64 %acq2, ptr %acqp
+  %r = ptrtoint ptr %p to i64
+  ret i64 %r
+slow:
+  %s = call i64 @meadow_acquire(i64 %ctx, i64 %words)
+  ret i64 %s
+}}
+{clean}
+!1 = !{{!\"branch_weights\", i32 1, i32 4096}}
+!2 = !{{!\"branch_weights\", i32 4096, i32 1}}
+"
+    )
 }
 
 const HELPERS: &str = "\

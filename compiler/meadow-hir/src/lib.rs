@@ -296,9 +296,13 @@ pub const PRIMS: &[&str] = &[
     "stringSlice",
     "stringIndexOf",
     "stringCompare",
-    // Stopping the program with a message: `Std.Exn.abort`. Last, so that
-    // every primitive before it keeps its binder.
+    // Stopping the program with a message: `Std.Exn.abort`. After the
+    // string primitives above, so that every primitive before it kept its
+    // binder.
     "_primAbort",
+    // A string cut at a separator in one call: `Std.String.split`. Last, for
+    // the same reason.
+    "stringSplit",
 ];
 use std::ops::Deref;
 

@@ -360,6 +360,18 @@ this row is a `split` primitive, which takes three of the seven calls away. Pyth
 `collections.Counter` do it in 69ms, and that is the number to be embarrassed
 by.
 
+**`split` is that primitive now**, and the table above predates it.
+`stringSplit` cuts a whole line in one call, so the search and the slice
+for each word, and the search counting them first, are gone: four calls a
+word, not seven, and one a line. Measured the way this file requires -- the
+program as it is against a copy with the old two-pass `split` pasted in,
+alternated fifteen times on an otherwise idle 4-core Linux machine, minimum
+taken -- `meadow` went from 332ms to 181ms (1.8×) and `meadow-silo` from
+132ms to 95ms (1.4×). C on the same machine was 12.6ms and Python 69ms,
+so `meadow-silo` went from 10.5× off C to 7.5×, and is 1.4× behind
+Python. That is a different machine from the table's, so read the ratios
+and not the times against it.
+
 **The default runtime's `binarytrees` on this machine looked like the
 nursery, and was not.** `MEADOW_GC_NURSERY` at 32MB took it from 2.41s to
 1.44s, and the copying collector, which has no nursery to size, got 1.45s --

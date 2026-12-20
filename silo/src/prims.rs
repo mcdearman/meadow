@@ -520,6 +520,17 @@ fn prim(p: Prim, a: &[Val], d: &[i64]) -> Word {
             &text(arg(0), "stringCompare"),
             &text(arg(1), "stringCompare"),
         ) as Word,
+        StringSplit => {
+            let t = text(arg(0), "stringSplit");
+            let sep = text(arg(1), "stringSplit");
+            // Each piece a new string the array owns; every piece of UTF-8
+            // cut at UTF-8 is whole UTF-8.
+            let words: Vec<Word> = meadow_rt::text::split(&t, &sep)
+                .into_iter()
+                .map(string)
+                .collect();
+            new_array(heap::ARRAY, &words, desc::REF)
+        }
         StringIndexOf => meadow_rt::text::index_of(
             &text(arg(0), "stringIndexOf"),
             &text(arg(1), "stringIndexOf"),

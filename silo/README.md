@@ -115,17 +115,35 @@ a value really is shared.
 
 ### Freeing is lazy, and bounded
 
-`erase` of the last reference does not recurse. It pushes the block, fields
-intact, onto the pending list. The work of erasing those fields happens in
-`acquire` — the next time the program wants a block — a step at a time, where
-a step is at most a fixed number of fields: one step at every allocation, and
-more only while the size class the program is asking for has nothing clean in
-it. A list of a million nodes does not stop the program when its head goes; it
-is taken apart a little at each subsequent allocation, and its blocks come back
-as they are finished.
+`erase` of the last reference does not recurse. It erases one step of the
+block's own fields there and then, where a step is at most a fixed number of
+fields. A field whose count that takes to zero is clean at once if it is a
+leaf -- a string, a big integer, anything with no reference in it -- and
+otherwise goes, fields intact, onto the pending list, as does the rest of a
+block bigger than a step. The work of erasing what is pending happens in
+`acquire` — the next time the program wants a block — a step at a time: one
+step at every allocation, and more only while the size class the program is
+asking for has nothing clean in it. A list of a million nodes does not stop
+the program when its head goes; it is taken apart a little at each subsequent
+allocation, and its blocks come back as they are finished.
 
 This is what keeps every operation constant work. No erase ever walks a
 structure, and no allocation ever waits for a whole structure to be walked.
+
+### The fast path
+
+Most allocations have nothing to do but take the first block off a list, and
+most blocks whose fields are moved out have nothing to do but go back on one.
+The heap keeps a _budget_: how many blocks emitted code may take before
+anything could be due -- granted at the end of `acquire` only when nothing is
+pending, no trace is marking or sweeping, no leak check or memory count is on,
+and no collection or trace is nearer than that; and taken back by anything
+that gives an allocation work. While it lasts, emitted code does both itself
+(`emit.rs`'s `@mw.acquire` and `@mw.clean`), with no call into the runtime:
+a few loads and stores, where the call did a step of erasing, a trace poll and
+a check of every switch an allocation might care about. The first words of the
+heap are laid out for it, and `heap::FAST_PATH` checks the offsets the emitted
+code uses.
 
 ### Cycles: traced by default, or trial deletion
 
@@ -290,6 +308,7 @@ other and the program does not link, which is the check working.
 | `MEADOW_THREADS`     | how many OS threads run green threads (`meadow run -j N`) |
 | `MEADOW_SILO_LEAKS`  | report blocks still held at exit (`meadow run --leaks`)   |
 | `MEADOW_SILO_PRIMS`  | count the primitives a run called, and report them        |
+| `MEADOW_SILO_SLOW_ALLOC` | every allocation and every clean calls the runtime: the fast path off, to measure it or rule it out |
 | `MEADOW_SILO_CYCLES` | the cycle collector's runs or traces, what they freed, and pauses |
 | `MEADOW_CYCLES`      | at build time: `tracing` (the default) or `trial`         |
 | `MEADOW_SILO_OVERFLOW_TRACE` | on Windows, at a stack overflow or an access violation, the words on the stack that point into the executable (`docs/RUNTIME.md`) |

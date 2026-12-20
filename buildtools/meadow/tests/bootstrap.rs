@@ -11184,6 +11184,22 @@ fun usesBroken = broken 1
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let Some(group) = groups.get(i) else { break };
+                        // The package's units are built first, as the
+                        // server builds them -- the same command, in the
+                        // same place -- and outside the time a request is
+                        // given: the server then finds them fresh. Built
+                        // from nothing, as on a machine that kept none,
+                        // MeadowBoot's own take minutes, which are no
+                        // answer's.
+                        if let Some(root) = package_of(&group[0]) {
+                            let _ = command("units", &dir)
+                                .arg(&root)
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .status()
+                                .expect("MeadowBoot runs");
+                        }
                         let mut server = Server::start(&dir);
                         for path in group {
                             let source = std::fs::read(path).expect("a source");

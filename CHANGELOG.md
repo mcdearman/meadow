@@ -330,6 +330,18 @@ last release is under _Unreleased_.
 
 ### Added
 
+- A library of `@export` functions tells the C program that loads it how a
+  call ended: `meadow_failed ()` says whether the latest call the thread made
+  into it failed, `meadow_failure_message (buf, cap)` why, and
+  `meadow_failures_quiet (1)` stops a failure being written to standard
+  error, for a host -- an engine, say -- that logs it itself. A failed call
+  still answers zero and leaves the host running; until now only Meadow code,
+  through `Std.Ffi.failure`, could tell it from a call that answered zero.
+  Every library has the three, on Glade and on Silo, and no `@export` may
+  take their names. See `docs/NATIVE.md`.
+- An `@export` function may take and answer a `Std.Ffi.Ptr`, which C passes
+  as the address it is (`void *`): a host hands a Meadow function a buffer,
+  and Meadow reads and writes it through `Std.Ffi`.
 - `Std.Ffi.writeBytes` and `Std.Ffi.readBytes` copy a whole `#[UInt8]` to C's
   memory and so many bytes back out of it, in one call, on every runtime --
   Glade's interpreter, JIT and native executables, Silo, and the CEK machine.
@@ -337,7 +349,6 @@ last release is under _Unreleased_.
   time: a 12 MB round trip that took around 18 seconds that way takes
   40 milliseconds. `Std.Ffi.withText` copies its text this way now. Under
   them are two new `Process` operations, `ffiWriteBytes` and `ffiReadBytes`.
-
 - `meadowup` installs Idyll on Android (Termux on a phone), as it does Meadow,
   from a release that carries a build for it. Android is an experimental
   target of Idyll's: a release without one says so, rather than Idyll being
@@ -833,6 +844,10 @@ last release is under _Unreleased_.
 
 ### Fixed
 
+- An `@export` function with a parameter C cannot pass -- a `String`, say
+  -- is refused, naming it and the parameter. It was left out of the
+  library without a word, so a host only learnt of it when looking the
+  function up failed.
 - A Glade program making large objects faster than its old generation's
   marking freed them could stop with "the old generation has used up its
   address space" with little of it alive: a 12 MB round trip through

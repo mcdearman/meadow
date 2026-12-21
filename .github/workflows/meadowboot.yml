@@ -57,6 +57,10 @@ on:
         description: "The commit a nightly is built from, short"
         type: string
         default: ""
+      ref:
+        description: "The commit to build, where it is not the one that started the run: the edge build's merge of `master` into `edge`"
+        type: string
+        default: ""
 
 # What `buildtools/meadow/build.rs` reads to decide the channel. A workflow
 # that calls this one does not pass on its own environment, only its inputs;
@@ -104,6 +108,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
 
       # As in `release.yml`: the macos-26 image's Command Line Tools link
       # against an SDK they cannot read, and Xcode's, named three ways, is one
